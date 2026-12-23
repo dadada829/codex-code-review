@@ -1,16 +1,22 @@
-"""列出待审文件。只输出 Git 变更清单，具体差异交给 Codex 按需读取。"""
+"""列出 Git 变更或指定提交的完整文件清单，由 Codex 按需读取内容。"""
 
 import argparse
+from functools import lru_cache
 import json
+import os
+from pathlib import Path
 import subprocess
 import sys
+
+
+REVISION_SCOPES = ("commit", "branch", "repository")
 
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--repo", default=".", help="待审仓库或其子目录，默认当前目录")
     parser.add_argument("--scope", required=True,
-                        choices=["all", "staged", "unstaged", "commit", "branch"])
+                        choices=["all", "staged", "unstaged", *REVISION_SCOPES])
     parser.add_argument("--base", help="分支审查的目标分支或提交")
     parser.add_argument("--head", help="待审提交或分支，默认 HEAD")
     args = parser.parse_args()
@@ -20,24 +26,67 @@ def parse_args():
         parser.error("branch 需要 --base")
     if args.scope != "branch" and args.base is not None:
         parser.error("--base 只用于 branch")
-    if args.scope not in ("branch", "commit") and args.head is not None:
-        parser.error("--head 只用于 branch 或 commit")
+    if args.scope not in REVISION_SCOPES and args.head is not None:
+        parser.error("--head 只用于 branch、commit 或 repository")
     return args
 
 
-def git(repo, *args):
-    """参数逐项传给 Git，保留 NUL 分隔符及文件名中的空白。"""
-    result = subprocess.run(
-        ["git", "--no-optional-locks", "-C", repo, *args],
+@lru_cache(maxsize=1)
+def git_environment():
+    """只清理 Git 认定为仓库局部的变量，避免继承其他仓库的索引和工作树。"""
+    local = subprocess.check_output(["git", "rev-parse", "--local-env-vars"],
+                                    stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    names = set(local.decode("ascii").splitlines())
+    return {key: value for key, value in os.environ.items() if key not in names}
+
+
+def run_git(repo, *args):
+    """保留路径中的空白和 NUL 分隔符。提交说明可能使用非 UTF-8 编码。"""
+    return subprocess.run(
+        ["git", "--no-optional-locks", "-C", str(repo), *args],
         stdin=subprocess.DEVNULL, capture_output=True, check=True,
+        env={**git_environment(), "LC_ALL": "C"},
     )
-    return result.stdout.decode("utf-8")
+
+
+def git(repo, *args):
+    return run_git(repo, *args).stdout.decode("utf-8")
 
 
 def resolve_commit(repo, ref):
     # 先解析成一个提交 ID，避免把输入当作 diff 选项或提交范围。
-    return git(repo, "rev-parse", "--verify", "--end-of-options",
-               ref + "^{commit}").strip()
+    result = run_git(repo, "-c", "core.warnAmbiguousRefs=true", "rev-parse",
+                     "--verify", "--end-of-options", ref + "^{commit}")
+    # Git 消歧后仍可能返回成功。固定诊断语言，只拦截引用歧义，允许 GIT_TRACE 日志。
+    for line in result.stderr.splitlines():
+        if line.startswith(b"warning: refname ") and b"ambiguous" in line:
+            raise ValueError(f"引用 {ref} 有歧义，请使用 refs/heads/、refs/tags/ 等完整引用或提交 ID。")
+    return result.stdout.decode("ascii").strip()
+
+
+def first_parent(repo, head):
+    """从提交对象读取真实父行。浅克隆可能让普通历史遍历看不到父提交。"""
+    header = run_git(repo, "cat-file", "commit", head).stdout.partition(b"\n\n")[0]
+    for line in header.splitlines():
+        if line.startswith(b"parent "):
+            parent = line.split()[1].decode("ascii")
+            try:
+                git(repo, "cat-file", "-e", parent + "^{commit}")
+            except subprocess.CalledProcessError as exc:
+                raise ValueError(f"缺少父提交 {parent}，无法比较 {head}。请先补齐所需历史。") from exc
+            return parent
+    return None
+
+
+def snapshot_files(repo, head):
+    """使用提交树清单，避免把索引、磁盘上的未提交文件或子模块内容混入快照。"""
+    records = git(repo, "ls-tree", "-r", "-z", "--full-tree", head, "--")
+    for record in records.split("\0"):
+        if record:
+            meta, path = record.split("\t", 1)
+            mode, kind, oid = meta.split()
+            yield {"layer": "repository", "status": "present", "path": path,
+                   "mode": mode, "type": kind, "oid": oid}
 
 
 def changed_files(repo, layer, *command):
@@ -58,7 +107,11 @@ def changed_files(repo, layer, *command):
 
 
 def collect(args):
-    root = git(args.repo, "rev-parse", "--show-toplevel").rstrip("\r\n")
+    requested = Path(args.repo).resolve(strict=True)
+    root = git(requested, "rev-parse", "--show-toplevel").rstrip("\r\n")
+    resolved = Path(root).resolve(strict=True)
+    if requested != resolved and resolved not in requested.parents:
+        raise ValueError(f"Git 返回的仓库根目录 {root} 不包含指定路径 {requested}")
     result = {"repo": root, "scope": args.scope, "changes": []}
     changes = result["changes"]
 
@@ -73,12 +126,19 @@ def collect(args):
             if path:
                 changes.append({"layer": "untracked", "status": "?", "path": path})
 
-    if args.scope in ("commit", "branch"):
+    if args.scope in REVISION_SCOPES:
         head = resolve_commit(root, args.head or "HEAD")
         result["head"] = head
-        if args.scope == "commit":
-            changes.extend(changed_files(root, "commit", "diff-tree", "-r", "--root",
-                                         "--no-commit-id", "--diff-merges=first-parent", head))
+        if args.scope == "repository":
+            changes.extend(snapshot_files(root, head))
+        elif args.scope == "commit":
+            parent = first_parent(root, head)
+            result["parent"] = parent
+            if parent:
+                changes.extend(changed_files(root, "commit", "diff", parent, head))
+            else:
+                changes.extend(changed_files(root, "commit", "diff-tree", "-r", "--root",
+                                             "--no-commit-id", head))
         else:
             base = resolve_commit(root, args.base)
             ancestor = git(root, "merge-base", base, head).strip()
@@ -95,7 +155,7 @@ def main():
         detail = exc.stderr.decode("utf-8", errors="replace").strip()
         print(detail or f"Git 操作失败，退出码为 {exc.returncode}。请检查比较版本及共同历史。", file=sys.stderr)
         return 1
-    except (OSError, UnicodeError) as exc:
+    except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 1
 

@@ -1,0 +1,157 @@
+"""通过真实 Git 仓库和命令行检查收集结果。"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "code-review/scripts/collect_changes.py"
+
+
+class CollectorTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.repo = self.home / "测试 repo"
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                        GIT_AUTHOR_NAME="Fixture", GIT_COMMITTER_NAME="Fixture",
+                        GIT_AUTHOR_EMAIL="test@example.invalid", GIT_COMMITTER_EMAIL="test@example.invalid")
+        self.git("init", "-q", "-b", "main", str(self.repo), cwd=self.home)
+
+    def git(self, *args, cwd=None):
+        data = subprocess.check_output(["git", *args], cwd=cwd or self.repo, env=self.env)
+        return data.decode("utf-8").strip()
+
+    def commit(self, path="app.py", text="original\n"):
+        (self.repo / path).write_text(text, encoding="utf-8")
+        self.git("add", "--", path)
+        self.git("commit", "-qm", "fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def collect(self, *args, repo=None, error=0, **env):
+        result = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", str(SCRIPT), "--repo", str(repo or self.repo), "--scope", *args],
+            cwd=self.home, env={**self.env, **env}, capture_output=True, encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, error, result)
+        if error:
+            self.assertEqual(result.stdout, "")
+            self.assertTrue(result.stderr.strip())
+            self.assertNotIn("Traceback", result.stderr)
+            return result.stderr
+        return json.loads(result.stdout)
+
+    def test_foreign_git_environment(self):
+        self.commit()
+        other = self.home / "other"
+        self.git("clone", "-q", str(self.repo), str(other))
+        (self.repo / "app.py").write_text("staged\n", encoding="utf-8")
+        self.git("add", "app.py")
+        index = (self.repo / ".git/index").read_bytes()
+        for env in ({"GIT_DIR": str(other / ".git")},
+                    {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)},
+                    {"GIT_INDEX_FILE": str(other / ".git/index")},
+                    {"GIT_COMMON_DIR": str(other / ".git"), "GIT_OBJECT_DIRECTORY": str(other / ".git/objects")}):
+            with self.subTest(env=env):
+                result = self.collect("staged", **env)
+                self.assertTrue(self.repo.samefile(result["repo"]))
+                self.assertEqual(result["changes"], [{"layer": "staged", "status": "M", "path": "app.py"}])
+        self.assertEqual(index, (self.repo / ".git/index").read_bytes())
+
+    def test_ambiguous_ref(self):
+        first = self.commit()
+        self.git("branch", "release")
+        last = self.commit("next.py")
+        self.git("tag", "release")
+        self.git("config", "core.warnAmbiguousRefs", "false")
+        for args in [("branch", "--base", "release"), ("commit", "--head", "release"),
+                     ("branch", "--base", "main", "--head", "release"),
+                     ("repository", "--head", "release")]:
+            with self.subTest(args=args):
+                self.assertIn("release", self.collect(*args, error=1))
+        data = self.collect("branch", "--base", "refs/heads/release", "--head", "refs/tags/release")
+        self.assertEqual((data["merge_base"], data["head"]), (first, last))
+        self.assertEqual([x["path"] for x in data["changes"]], ["next.py"])
+
+    def test_trace_output_is_not_an_ambiguous_ref(self):
+        head = self.commit()
+        self.assertEqual(self.collect("commit", GIT_TRACE="1")["head"], head)
+
+    def test_shallow_boundary_and_real_root(self):
+        first = self.commit()
+        self.commit("extra.py")
+        shallow = self.home / "shallow"
+        self.git("clone", "-q", "--depth=1", "--no-local", str(self.repo), str(shallow))
+        self.assertIn("父提交", self.collect("commit", repo=shallow, error=1))
+        self.assertEqual(len(self.collect("repository", repo=shallow)["changes"]), 2)
+        self.git("fetch", "-q", "--unshallow", cwd=shallow)
+        self.assertEqual([x["path"] for x in self.collect("commit", repo=shallow)["changes"]], ["extra.py"])
+        root = self.collect("commit", "--head", first)
+        self.assertIsNone(root["parent"])
+        self.assertEqual(root["changes"], [{"layer": "commit", "status": "A", "path": "app.py"}])
+
+    def test_repository_snapshot(self):
+        first = self.commit()
+        self.assertEqual(self.collect("all")["changes"], [])
+        self.assertEqual([x["path"] for x in self.collect("repository")["changes"]], ["app.py"])
+        sub = self.repo / "子 目录"
+        sub.mkdir()
+        head = self.commit("子 目录/新 文件.py")
+        self.git("rm", "-q", "app.py")
+        (self.repo / "local.py").write_text("local", encoding="utf-8")
+        data = self.collect("repository", repo=sub)
+        self.assertEqual(data["head"], head)
+        self.assertEqual({x["path"] for x in data["changes"]}, {"app.py", "子 目录/新 文件.py"})
+        self.assertTrue(all(x["layer"] == "repository" for x in data["changes"]))
+        earlier = self.collect("repository", "--head", first)
+        self.assertEqual([x["path"] for x in earlier["changes"]], ["app.py"])
+
+    def test_unborn_repository(self):
+        self.collect("repository", error=1)
+        (self.repo / "before.txt").write_text("hello", encoding="utf-8")
+        self.git("add", "before.txt")
+        self.assertEqual(self.collect("staged")["changes"][0]["status"], "A")
+
+    def test_layers_untracked_and_ignored(self):
+        self.commit()
+        self.commit(".gitignore", "*.tmp\n")
+        path = self.repo / "app.py"
+        old = path.read_bytes()
+        path.write_bytes(b"staged\n")
+        self.git("add", "app.py")
+        path.write_bytes(old)
+        (self.repo / "ignore.tmp").write_bytes(b"tmp")
+        (self.repo / "new.txt").write_bytes(b"new")
+        changes = self.collect("all")["changes"]
+        self.assertEqual([(c["layer"], c["path"]) for c in changes],
+                         [("staged", "app.py"), ("unstaged", "app.py"), ("untracked", "new.txt")])
+        self.assertEqual(self.collect("unstaged")["changes"], [changes[1]])
+
+    def test_merge_first_parent_and_branch_divergence(self):
+        first = self.commit()
+        self.git("checkout", "-qb", "topic")
+        self.git("mv", "app.py", "renamed.py")
+        self.git("commit", "-qm", "rename")
+        self.git("checkout", "-q", "main")
+        parent = self.commit("main.txt")
+        branch = self.collect("branch", "--base", "main", "--head", "topic")
+        self.assertEqual(branch["merge_base"], first)
+        self.git("merge", "-q", "--no-ff", "topic", "-m", "merge")
+        merged = self.collect("commit")
+        self.assertEqual(merged["parent"], parent)
+        for result in (branch, merged):
+            self.assertEqual(result["changes"], [
+                {"layer": result["scope"], "status": "R", "old_path": "app.py", "path": "renamed.py"}])
+
+    def test_invalid_selection(self):
+        self.commit()
+        self.collect("branch", error=2)
+        self.collect("repository", "--base", "main", error=2)
+        self.collect("unstaged", "--head", "HEAD", error=2)
+        self.collect("commit", "--head", "missing", error=1)
+        self.collect("all", repo=self.home, error=1)
