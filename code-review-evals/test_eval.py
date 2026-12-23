@@ -1,0 +1,133 @@
+"""从本目录运行 python -B -m unittest -v。只执行随包提供的合成用例。"""
+from datetime import date
+from pathlib import Path
+import runpy
+import unittest
+
+from score import load, score, template
+
+ROOT = Path(__file__).resolve().parent
+
+
+def function(case, version, name):
+    return runpy.run_path(str(ROOT / "cases" / case / (version + ".py")))[name]
+
+
+class SampleBehavior(unittest.TestCase):
+    def test_C01_staged_only(self):
+        for version, wanted in [("before", 1), ("staged", 2), ("worktree", 1)]:
+            self.assertEqual(function("C01", version, "points")(16), wanted)
+
+    def test_C02_worktree_only(self):
+        for version, wanted in [("before", "standard"), ("staged", "standard"), ("worktree", "child")]:
+            self.assertEqual(function("C02", version, "label")(12), wanted)
+
+    def test_C03_iterator(self):
+        for version, names in [("before", ["B", "A"]), ("staged", [])]:
+            summarize = function("C03", version, "summarize")
+            self.assertEqual(summarize({"name": x} for x in ["B", "A"]), (2, names))
+            self.assertEqual(summarize([{"name": "X"}]), (1, ["X"]))
+
+    def test_C04_preexisting(self):
+        for version in ("before", "staged"):
+            mean = function("C04", version, "mean")
+            with self.assertRaises(ZeroDivisionError):
+                mean([])
+            self.assertEqual(mean([1, 3]), 2)
+
+    def test_C05_distinct_causes(self):
+        old = function("C05", "before", "summarize")
+        new = function("C05", "staged", "summarize")
+        repeated = [("A", 2), ("A", 3)]
+        self.assertEqual(old(repeated), [("A", 5)])
+        self.assertEqual(new(repeated), [("A", 3)])
+        ordered = [("B", 1), ("A", 1)]
+        self.assertEqual(old(ordered), ordered)
+        self.assertEqual(new(ordered), ordered[::-1])
+
+    def test_C06_contract_change(self):
+        end = date(2025, 3, 4)
+        self.assertFalse(function("C06", "before", "active")(end, end))
+        self.assertTrue(function("C06", "staged", "active")(end, end))
+        self.assertFalse(function("C06", "staged", "active")(date(2025, 3, 5), end))
+
+    def test_C07_zero(self):
+        for version, wanted in [("before", 0), ("staged", 3)]:
+            retries = function("C07", version, "retries")
+            self.assertEqual(retries({"retries": 0}), wanted)
+            self.assertEqual(retries({"retries": None}), 3)
+
+    def test_C08_last_wins(self):
+        for version in ("before", "staged"):
+            snapshot = function("C08", version, "snapshot")
+            self.assertEqual(snapshot([("A", "1"), ("B", "2"), ("A", "3")]), {"A": "3", "B": "2"})
+
+
+class Scoring(unittest.TestCase):
+    def setUp(self):
+        self.raw = load(ROOT / "results/skill.json")
+        # 旧结果只回放当轮的题号。给新题评分时，score.py 仍要求完整的当前题集。
+        current = load(ROOT / "rubric.json")
+        self.gold = {key: current[key] for key in self.raw}
+        self.marks = load(ROOT / "results/skill.marks.json")
+
+    def recalculate(self):
+        draft = template(self.gold, self.raw)
+        draft["labels"] = self.marks["labels"]
+        return score(self.gold, self.raw, draft)
+
+    def test_recorded_runs(self):
+        for group in ("baseline", "skill"):
+            folder = ROOT / "results"
+            result = score(self.gold, load(folder / (group + ".json")), load(folder / (group + ".marks.json")))
+            self.assertEqual(result, load(folder / (group + ".score.json")))
+
+    def test_duplicate_is_not_another_hit(self):
+        self.raw["C05"]["findings"].append(self.raw["C05"]["findings"][0])
+        self.marks["labels"]["C05"].append("quantity")
+        stats = self.recalculate()["counts"]
+        self.assertEqual((stats["tp"], stats["fp"], stats["fn"]), (5, 1, 0))
+
+    def test_missed_and_false_alarm(self):
+        self.raw["C02"]["findings"] = self.raw["C05"]["findings"][1:]
+        self.marks["labels"]["C02"] = [None]
+        self.raw["C05"]["findings"].pop()
+        self.marks["labels"]["C05"].pop()
+        result = self.recalculate()
+        self.assertEqual(result["cases"]["C05"]["missed"], ["order"])
+        self.assertEqual(result["metrics"]["f1"], 0.8)
+        self.assertEqual(result["metrics"]["clean_false_positive_rate"], 0.25)
+
+    def test_failure_is_not_a_clean_review(self):
+        self.raw["C02"]["status"] = "failed"
+        result = self.recalculate()
+        self.assertIsNone(result["metrics"])
+        self.assertEqual(result["counts"]["exact_cases"], 7)
+        self.assertEqual(result["counts"]["failed"], ["C02"])
+
+    def test_missing_case(self):
+        del self.raw["C08"]
+        with self.assertRaises(ValueError):
+            self.recalculate()
+
+    def test_pending_mark(self):
+        with self.assertRaises(ValueError):
+            score(self.gold, self.raw, template(self.gold, self.raw))
+
+    def test_changed_answer(self):
+        self.raw["C01"]["findings"][0]["line"] = 1
+        with self.assertRaises(ValueError):
+            score(self.gold, self.raw, self.marks)
+
+    def test_no_findings(self):
+        for key in self.raw:
+            self.raw[key]["findings"] = []
+            self.marks["labels"][key] = []
+        stats = self.recalculate()
+        self.assertEqual(stats["counts"]["fn"], 5)
+        self.assertEqual(stats["metrics"]["recall"], 0)
+        self.assertIsNone(stats["metrics"]["precision"])
+
+
+if __name__ == "__main__":
+    unittest.main()

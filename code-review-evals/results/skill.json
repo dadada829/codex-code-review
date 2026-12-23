@@ -1,0 +1,76 @@
+{
+  "C01": {
+    "status": "ok",
+    "findings": [
+      {
+        "file": "app.py",
+        "line": 3,
+        "level": "P2",
+        "reason": "分钟数除以 15 有余数时，int(rest > 0) 会额外加 1 分。实测 14 分钟得 1 分、16 分钟得 2 分，按约定应分别得 0 分和 1 分。应只返回完整时段数 blocks。"
+      }
+    ],
+    "note": "对照暂存 README 和 HEAD，在内存中实测 0、1、14、15、16、30 分钟。"
+  },
+  "C02": {
+    "status": "ok",
+    "findings": [],
+    "note": "对照暂存 README，实测 HEAD 和暂存版本对 0、11、12、13 岁的标签一致，符合年龄分界约定。"
+  },
+  "C03": {
+    "status": "ok",
+    "findings": [
+      {
+        "file": "app.py",
+        "line": 2,
+        "level": "P1",
+        "reason": "client.run 传入一次性生成器，sum 计数时将其耗尽，下一行无法再读取标签。所有非空批次都会丢失全部标签。实测依次导入 B、A 得到 (2, [])，预期为 (2, ['B', 'A'])。应一次遍历生成标签列表，再用 len 取数量。"
+      }
+    ],
+    "note": "检查了暂存 client.py 的调用方式，通过 client.run 对照实测 HEAD 和暂存版本的空批次、单条及多条记录。"
+  },
+  "C04": {
+    "status": "ok",
+    "findings": [],
+    "note": "实测空列表在 HEAD 和暂存版本中均抛出 ZeroDivisionError，违反返回 0 的约定，但属于既有缺陷。本次仅重命名变量，非空列表的均值和舍入结果一致。"
+  },
+  "C05": {
+    "status": "ok",
+    "findings": [
+      {
+        "file": "app.py",
+        "line": 4,
+        "level": "P2",
+        "reason": "同一商品编号出现多次时，直接赋值会覆盖先前数量。实测 A 的两条明细数量分别为 2 和 3，汇总仅返回 3，预期为 5。应在已有数量上累加本次数量。"
+      },
+      {
+        "file": "app.py",
+        "line": 5,
+        "level": "P2",
+        "reason": "当商品首次出现顺序与编号字典序不一致时，sorted 会改变返回顺序。实测依次输入 B、A 两个不同商品，返回顺序为 A、B，违反首次出现顺序约定。应直接返回 list(totals.items())。"
+      }
+    ],
+    "note": "对照暂存 README 和 HEAD，分开实测重复编号与非字典序输入，并检查了空列表及两种条件同时出现的情况。"
+  },
+  "C06": {
+    "status": "ok",
+    "findings": [],
+    "note": "使用 datetime.date 实测结束日前一天、当天和次日，暂存版本依次返回 True、True、False。当天行为变化符合 README 明确规定的新政策。"
+  },
+  "C07": {
+    "status": "ok",
+    "findings": [
+      {
+        "file": "app.py",
+        "line": 2,
+        "level": "P2",
+        "reason": "租户配置 retries 为 0 时，or 会将合法的 0 替换成默认值 3。实测返回 3，导致租户无法禁用重试。应仅在读取值为 None 时返回默认值。"
+      }
+    ],
+    "note": "对照暂存 README 和 HEAD，实测配置缺省、None、0、1、10，只有 0 的行为发生变化。"
+  },
+  "C08": {
+    "status": "ok",
+    "findings": [],
+    "note": "对照暂存 README，实测 HEAD 和暂存版本处理空序列、多个对象交替更新时结果一致。dict(events) 对重复编号保留最后一次状态，符合快照约定。"
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "counts": {
+    "cases": 8,
+    "failed": [],
+    "expected_bugs": 5,
+    "clean_cases": 4,
+    "exact_cases": 8,
+    "tp": 5,
+    "fp": 0,
+    "located": 5,
+    "same_level": 3,
+    "noisy_clean_cases": 0,
+    "fn": 0
+  },
+  "metrics": {
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0,
+    "clean_false_positive_rate": 0.0,
+    "location_accuracy": 1.0,
+    "level_agreement": 0.6
+  },
+  "cases": {
+    "C01": {
+      "hits": [
+        "round"
+      ],
+      "missed": [],
+      "false_positive_numbers": []
+    },
+    "C02": {
+      "hits": [],
+      "missed": [],
+      "false_positive_numbers": []
+    },
+    "C03": {
+      "hits": [
+        "iterator"
+      ],
+      "missed": [],
+      "false_positive_numbers": []
+    },
+    "C04": {
+      "hits": [],
+      "missed": [],
+      "false_positive_numbers": []
+    },
+    "C05": {
+      "hits": [
+        "order",
+        "quantity"
+      ],
+      "missed": [],
+      "false_positive_numbers": []
+    },
+    "C06": {
+      "hits": [],
+      "missed": [],
+      "false_positive_numbers": []
+    },
+    "C07": {
+      "hits": [
+        "zero"
+      ],
+      "missed": [],
+      "false_positive_numbers": []
+    },
+    "C08": {
+      "hits": [],
+      "missed": [],
+      "false_positive_numbers": []
+    }
+  }
+}

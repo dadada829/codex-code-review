@@ -1,0 +1,128 @@
+"""人工匹配根因，程序校验对齐关系并统计结果。只使用 Python 标准库。"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PENDING = "待裁定"
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def unique_keys(pairs):
+    obj = {}
+    for key, value in pairs:
+        require(key not in obj, f"重复 JSON 键 {key}")
+        obj[key] = value
+    return obj
+
+
+def load(path):
+    return json.loads(path.read_text("utf-8-sig"), object_pairs_hook=unique_keys)
+
+
+def fingerprint(obj):
+    data = json.dumps(obj, sort_keys=True, ensure_ascii=True).encode("ascii")
+    return hashlib.sha256(data).hexdigest()
+
+
+def template(gold, reviews):
+    require(isinstance(reviews, dict) and reviews.keys() == gold.keys(), "审查结果编号与标注不一致")
+    labels = {}
+    for key, review in reviews.items():
+        require(isinstance(review, dict) and review.get("status") in ("ok", "failed"), key + " 状态无效")
+        require(isinstance(review.get("note"), str) and review["note"].strip(), key + " 缺少检查说明")
+        findings = review.get("findings")
+        require(isinstance(findings, list), key + " 缺少 findings 数组")
+        require(review["status"] == "ok" or not findings, key + " 失败时请保留说明，清空 findings")
+        for item in findings:
+            require(isinstance(item, dict) and all(isinstance(item.get(k), str)
+                    and item[k].strip() for k in ("file", "reason")), key + " 缺少文件或依据")
+            require(type(item.get("line")) is int and item["line"] > 0, key + " 行号无效")
+            require(item.get("level") in ("P0", "P1", "P2", "P3"), key + " 级别无效")
+        labels[key] = [PENDING] * len(findings)
+    return {"source": fingerprint([gold, reviews]), "labels": labels}
+
+
+def ratio(n, d):
+    return round(n / d, 4) if d else None
+
+
+def score(gold, reviews, decisions):
+    expected = template(gold, reviews)
+    require(isinstance(decisions, dict) and decisions.get("source") == expected["source"],
+            "原回答或标准答案发生变化，请重新生成裁决表")
+    labels = decisions.get("labels")
+    require(isinstance(labels, dict) and labels.keys() == gold.keys(), "裁决编号不全或存在多余编号")
+    tp = fp = total = clean = noisy = exact = located = levels = 0
+    failed, details = [], {}
+    for key, case in gold.items():
+        bugs = {b["id"]: b for b in case["bugs"]}
+        require(len(bugs) == len(case["bugs"]) and PENDING not in bugs, key + " 标注 ID 冲突")
+        total += len(bugs)
+        clean += int(not bugs)
+        review = reviews[key]
+        marks = labels[key]
+        require(isinstance(marks, list) and len(marks) == len(review["findings"]), key + " 裁决数量不符")
+        if review["status"] == "failed":
+            failed.append(key)
+            details[key] = {"failed": True, "unassessed": list(bugs)}
+            continue
+        seen, wrong = set(), []
+        for number, (item, mark) in enumerate(zip(review["findings"], marks), 1):
+            require(mark is None or (isinstance(mark, str) and mark in bugs),
+                    f"{key} 第 {number} 条需填写有效根因 ID 或 null")
+            if mark is None or mark in seen:
+                wrong.append(number)
+                continue
+            seen.add(mark)
+            bug = bugs[mark]
+            located += int(item["file"] == bug["file"] and item["line"] in bug["lines"])
+            levels += int(item["level"] == bug["level"])
+        missing = sorted(bugs.keys() - seen)
+        tp += len(seen)
+        fp += len(wrong)
+        exact += int(not missing and not wrong)
+        noisy += int(not bugs and bool(wrong))
+        details[key] = {"hits": sorted(seen), "missed": missing, "false_positive_numbers": wrong}
+
+    summary = {"cases": len(gold), "failed": failed, "expected_bugs": total,
+               "clean_cases": clean, "exact_cases": exact, "tp": tp, "fp": fp,
+               "located": located, "same_level": levels, "noisy_clean_cases": noisy}
+    metrics = None
+    if not failed:
+        fn = total - tp
+        summary["fn"] = fn
+        metrics = {"precision": ratio(tp, tp + fp), "recall": ratio(tp, total),
+                   "f1": ratio(2 * tp, 2 * tp + fp + fn),
+                   "clean_false_positive_rate": ratio(noisy, clean),
+                   "location_accuracy": ratio(located, tp), "level_agreement": ratio(levels, tp)}
+    return {"counts": summary, "metrics": metrics, "cases": details}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reviews", type=Path, help="审查原始 JSON")
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--init", type=Path, help="新建一份待人工填写的裁决表")
+    action.add_argument("--marks", type=Path, help="读取人工填写的裁决表并计算指标")
+    args = parser.parse_args()
+    try:
+        gold = load(HERE / "rubric.json")
+        reviews = load(args.reviews)
+        if args.init:
+            draft = template(gold, reviews)
+            with args.init.open("x", encoding="utf-8") as out:
+                print(json.dumps(draft, ensure_ascii=False, indent=2), file=out)
+        else:
+            print(json.dumps(score(gold, reviews, load(args.marks)), indent=2))
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()
