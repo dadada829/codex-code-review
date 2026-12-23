@@ -55,6 +55,12 @@ def validate_rubric(gold, *, case_ids=None):
         require(nonempty(key), "标注缺少用例编号")
         require(key in cases, key + " 缺少样本目录")
         sources = staged_sources(cases[key])
+        # 无缺陷样本也需要完整的基线、待审版本和业务约定。
+        for source in (cases[key] / "before.py", *sources.values()):
+            require(source.is_file(), f"{key} 缺少样本文件 {source.name}")
+        for name in ("client.py", "worktree.py"):
+            optional = cases[key] / name
+            require(not optional.exists() or optional.is_file(), f"{key} 的 {name} 必须是文件")
         lengths = {}
         require(isinstance(case, dict) and isinstance(case.get("bugs"), list), key + " 缺少 bugs 数组")
         seen = set()

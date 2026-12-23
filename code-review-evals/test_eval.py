@@ -2,10 +2,18 @@
 from datetime import date
 from functools import partial
 import json
+import os
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+from types import ModuleType
 import unittest
+from unittest.mock import patch
 
+import prepare
 from score import load, score, template
 
 ROOT = Path(__file__).resolve().parent
@@ -29,6 +37,15 @@ class SampleBehavior(unittest.TestCase):
             summarize = function("C03", version, "summarize")
             self.assertEqual(summarize({"name": x} for x in ["B", "A"]), (2, names))
             self.assertEqual(summarize([{"name": "X"}]), (1, ["X"]))
+
+    def test_C03_real_caller(self):
+        for version, names in [("before", ["B", "A"]), ("staged", [])]:
+            app = ModuleType("app")
+            app.summarize = function("C03", version, "summarize")
+            with patch.dict(sys.modules, {"app": app}):
+                run = function("C03", "client", "run")
+                self.assertEqual(run([]), (0, []))
+                self.assertEqual(run([{"name": "B"}, {"name": "A"}]), (2, names))
 
     def test_C04_preexisting(self):
         for version in ("before", "staged"):
@@ -66,6 +83,51 @@ class SampleBehavior(unittest.TestCase):
 
 
 class DatasetIntegrity(unittest.TestCase):
+    def test_missing_clean_case_inputs_stop_all_steps(self):
+        gold = load(ROOT / "rubric.json")
+        raw = load(ROOT / "results/skill.json")
+        marks = load(ROOT / "results/skill.marks.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "eval"
+            shutil.copytree(ROOT / "cases", root / "cases")
+            shutil.copyfile(ROOT / "rubric.json", root / "rubric.json")
+            shutil.copyfile(ROOT / "prompt.md", root / "prompt.md")
+            out = root / "out"
+            with patch("score.HERE", root), patch.object(prepare, "HERE", root):
+                for name in ("before.py", "staged.py", "contract.md"):
+                    missing = root / "cases/C02" / name
+                    missing.unlink()
+                    for action in (lambda: template(gold, raw), lambda: score(gold, raw, marks),
+                                   lambda: prepare.prepare(out)):
+                        with self.assertRaisesRegex(ValueError, "C02.*" + name):
+                            action()
+                    self.assertFalse(out.exists())
+                    shutil.copyfile(ROOT / "cases/C02" / name, missing)
+
+    def test_prepare_ignores_user_exclusions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "xdg/git"
+            config.mkdir(parents=True)
+            (config / "ignore").write_bytes(b"README.md\nclient.py\n")
+            out = root / "fixtures"
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(config.parent)}):
+                prepare.prepare(out)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+            for name, src in [("README.md", "contract.md"), ("client.py", "client.py")]:
+                for revision in ("HEAD:", ":"):
+                    data = subprocess.check_output(["git", "show", revision + name], cwd=out / "C03", env=env)
+                    self.assertEqual(data, (ROOT / "cases/C03" / src).read_bytes())
+
+    def test_prepare_failure_leaves_no_partial_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "fixtures"
+            with patch.object(prepare, "git", side_effect=OSError("git failed")):
+                with self.assertRaisesRegex(OSError, "git failed"):
+                    prepare.prepare(out)
+            self.assertFalse(out.exists())
+
     def test_case_missing_from_both_rubric_and_answers(self):
         gold = load(ROOT / "rubric.json")
         raw = load(ROOT / "results/skill.json")

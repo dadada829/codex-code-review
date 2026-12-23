@@ -2,7 +2,7 @@
 name: code-review
 description: 用户要求审查整个仓库、检查本地改动、Review 提交、分支或 PR 时使用。全仓库审查覆盖现有缺陷，变更审查聚焦新引入或扩大的问题。单纯解释代码或实现功能时跳过。
 metadata:
-  version: "4.4"
+  version: "4.5"
 ---
 
 # 代码审查
@@ -38,7 +38,17 @@ python "SKILL_DIR/scripts/collect_changes.py" --repo "REPO" --scope staged
 
 先检查退出码。成功时解析标准输出中的 JSON。`repo` 是仓库根目录，`changes` 中每条记录包含版本层次 `layer`、Git 状态 `status` 和相对路径 `path`，重命名还包含 `old_path`。按用户指定路径过滤，重命名要考虑新旧路径。快照清单为空时说明该版本没有已跟踪文件。
 
-收集器在临时索引副本上比较工作区，退出时自动清理。若隔离失败，保留错误信息，不要用真实索引重试工作区比较。
+裸仓库仅支持 `repository`、`commit` 和 `branch`。本地改动在临时索引副本上收集，退出时自动清理。若隔离失败，保留错误信息，不要用真实索引重试。
+
+本地范围返回基线 `head`（首次提交前为 null）、HEAD 与索引的指纹 `snapshot` 和相关路径的 `index_entries`。保留首次清单。按路径匹配 `stage=0` 的条目，用 `oid` 读取当时的内容。若只有冲突阶段 1 至 3，列为未解决冲突。已删除路径从基线核对。子模块的 `mode=160000` 只比较提交 ID。
+
+补查调用方、配置或测试时，用原来的范围和指纹重新运行收集器，可重复指定相对仓库根目录的文件名。例如下面的命令中，SNAPSHOT 替换为首次返回的指纹。
+
+```text
+python "SKILL_DIR/scripts/collect_changes.py" --repo "REPO" --scope staged --expect-snapshot SNAPSHOT --index-path "client.py" --index-path "README.md"
+```
+
+出结论前再用原范围和 `--expect-snapshot` 核对一次。指纹不符时重新收集并重查受影响的证据，无法核实时说明缺口。指纹不包含工作区和未跟踪文件，涉及磁盘内容时另行核对文件是否变化。
 
 先核对 `warnings` 和 `unverified`。只有变更清单为空且请求范围内没有未核实项时，才能报告没有变更。对 `all` 和 `unstaged` 按 `reason` 处理工作区路径。
 
@@ -48,7 +58,7 @@ python "SKILL_DIR/scripts/collect_changes.py" --repo "REPO" --scope staged
 
 非 UTF-8 路径对应的 `path` 或 `old_path` 为 null，原始字节保存在 `path_hex` 或 `old_path_hex`。按字节区分路径，不猜编码。快照中的普通文件可用 `git cat-file blob OID` 读取清单中的对象。继续核查正常路径，明确列出仍未核实的条目。
 
-例如，`--scope all` 的返回值可能如下，仓库路径已简化。
+例如，`--scope all` 的返回值节选如下，省略了指纹、基线和索引条目。
 
 ```json
 {
@@ -74,8 +84,8 @@ git --no-optional-locks --no-replace-objects --no-lazy-fetch --literal-pathspecs
 
 | layer | 读取方式 |
 | --- | --- |
-| staged | `git diff --cached --no-ext-diff --no-textconv --ignore-submodules=none --`，用 `git show :路径` 读取暂存版本 |
-| unstaged | 用 `git show :路径` 读取索引，直接读取磁盘上的普通文件并在内存中比较。符号链接只比较链接目标文本，勿跟随链接 |
+| staged | 用 `git cat-file blob OID` 读取索引条目，与 `git show HEAD_ID:路径` 的基线在内存中比较。重命名的基线使用旧路径，新增或删除只读存在的一侧，同时检查文件模式 |
+| unstaged | 用 `git cat-file blob OID` 读取索引条目，直接读取磁盘上的普通文件并在内存中比较。符号链接只比较链接目标文本，勿跟随链接 |
 | untracked | 在授权范围内直接读取相关新文件，避免展示敏感值 |
 | commit | 用返回的 `parent` 作为 `PARENT_ID`，执行 `git diff --no-ext-diff --no-textconv --ignore-submodules=none PARENT_ID HEAD_ID --`。仅当 `parent` 为 null 时用 `git show --root --no-ext-diff --no-textconv --ignore-submodules=none HEAD_ID --` |
 | repository | 每条 `status` 为 `present`。按清单用 `git show HEAD_ID:路径` 读取已提交文件。`type=commit` 是子模块指针，`mode=120000` 是符号链接，勿自动跟随到外部 |
@@ -87,11 +97,11 @@ git --no-optional-locks --no-replace-objects --no-lazy-fetch --literal-pathspecs
 
 分支比较需要唯一且可靠的共同祖先。出现多个最佳共同祖先时列出候选，按 PR 元数据或用户明确指定的基线核对。浅克隆的历史截断可能隐藏更近的共同祖先，无法确认时停止分支比较。回退时仍要核实这些条件，不能任取一个基线。
 
-收集器不可用时，不直接运行会扫描工作区的差异或状态命令，它们可能调用外部内容过滤器。安全读取索引和磁盘文件，无法核实的路径列入覆盖缺口。
+收集器不可用时，不直接运行读取真实索引或扫描工作区的命令，它们可能刷新共享索引时间戳或调用外部内容过滤器。只沿用已固定的对象和可核实的磁盘内容，无法核实的路径列入覆盖缺口。
 
 部分克隆缺少提交树或文件对象时，说明受影响的范围。Git 不支持上述只读选项时也要说明限制。不要移除选项重试或擅自补拉对象。
 
-退出码 2 表示参数有误，1 表示执行或读取失败。检查标准错误并修正路径、参数或版本。若脚本不可用，用等价 Git 命令核对原范围，完整快照用 `git ls-tree -r -z --full-tree HEAD_ID`，全部改动还要用 `git ls-files --others --exclude-standard` 补查未跟踪文件。仅当范围确实可核实时才给出完整结论。遇到未解决冲突、缺少必要历史或输出被截断时，说明尚未核实的部分。缺少父提交时不要把浅克隆边界当成首次提交或退回全仓库审查。仅在用户已授权时获取缺失的历史。命令失败不能视为零变更。
+退出码 2 表示参数有误，1 表示执行或读取失败。检查标准错误并修正路径、参数或版本。完整快照可用 `git ls-tree -r -z --full-tree HEAD_ID` 核对。仅当范围确实可核实时才给出完整结论。遇到未解决冲突、缺少必要历史或输出被截断时，说明尚未核实的部分。缺少父提交时不要把浅克隆边界当成首次提交或退回全仓库审查。仅在用户已授权时获取缺失的历史。命令失败不能视为零变更。
 
 ## 2. 规划覆盖范围并选择专项
 

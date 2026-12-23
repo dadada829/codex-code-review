@@ -117,7 +117,59 @@ class CollectorTests(unittest.TestCase):
         self.collect("repository", error=1)
         (self.repo / "before.txt").write_text("hello", encoding="utf-8")
         self.git("add", "before.txt")
-        self.assertEqual(self.collect("staged")["changes"][0]["status"], "A")
+        report = self.collect("staged")
+        self.assertEqual(report["changes"][0]["status"], "A")
+        self.assertIsNone(report["head"])
+        self.assertEqual(report["index_entries"][0]["oid"], self.git("rev-parse", ":before.txt"))
+
+    def test_index_evidence_survives_restage(self):
+        self.commit("app.py", "x = 1\n")
+        base = self.commit("client.py", "caller\n")
+        (self.repo / "app.py").write_bytes(b"x = 2\n")
+        self.git("add", "app.py")
+        report = self.collect("staged")
+        self.assertEqual(report["head"], base)
+        token = report["snapshot"]
+        extra = self.collect("staged", "--expect-snapshot", token, "--index-path", "client.py")
+        entries = {item["path"]: item["oid"] for item in extra["index_entries"]}
+        self.assertEqual(self.git("cat-file", "blob", entries["client.py"]), "caller")
+        (self.repo / "app.py").write_bytes(b"x = 3\n")
+        self.assertEqual(self.collect("unstaged")["snapshot"], token)
+        self.git("add", "app.py")
+        self.assertEqual(self.git("cat-file", "blob", entries["app.py"]), "x = 2")
+        newer = self.collect("staged")
+        self.assertEqual(newer["changes"], report["changes"])
+        self.assertNotEqual(newer["snapshot"], token)
+        self.assertIn("重新收集", self.collect("staged", "--expect-snapshot", token, error=1))
+        self.git("commit", "-qm", "move HEAD only")
+        self.collect("all", "--expect-snapshot", newer["snapshot"], error=1)
+
+    def test_index_rename_and_deletion(self):
+        self.commit()
+        self.git("mv", "app.py", "renamed.py")
+        report = self.collect("staged")
+        self.assertEqual(report["changes"][0]["old_path"], "app.py")
+        self.assertEqual([e["path"] for e in report["index_entries"]], ["renamed.py"])
+        self.assertEqual(report["index_entries"][0]["oid"], self.git("rev-parse", report["head"] + ":app.py"))
+        self.git("commit", "-qm", "rename")
+        self.git("rm", "-q", "renamed.py")
+        removed = self.collect("staged")
+        self.assertEqual(removed["changes"][0]["status"], "D")
+        self.assertEqual(removed["index_entries"], [])
+        self.assertEqual(self.git("show", removed["head"] + ":renamed.py"), "original")
+
+    def test_bare_revision_scopes(self):
+        first = self.commit()
+        tip = self.commit("other.py")
+        bare = self.home / "mirror.git"
+        self.git("clone", "--bare", "-q", str(self.repo), str(bare))
+        data = self.collect("repository", repo=bare)
+        self.assertEqual(data["head"], tip)
+        self.assertEqual([x["path"] for x in data["changes"]], ["app.py", "other.py"])
+        for args in [("commit",), ("branch", "--base", first)]:
+            self.assertEqual([x["path"] for x in self.collect(*args, repo=bare)["changes"]], ["other.py"])
+        for scope in ("all", "staged", "unstaged"):
+            self.assertIn("工作区", self.collect(scope, repo=bare, error=1))
 
     def test_layers_untracked_and_ignored(self):
         self.commit()
@@ -302,8 +354,10 @@ class CollectorTests(unittest.TestCase):
         for command in commands:
             self.assertIn("--no-ext-diff", command.split())
             self.assertIn("--no-textconv", command.split())
-        staged = next(cmd for cmd in commands if "--cached" in cmd.split())
-        self.assertIn("+changed", self.git(*staged.split()))
+        self.assertNotIn("git show :", doc)
+        self.assertNotIn("git diff --cached", doc)
+        oid = self.collect("staged")["index_entries"][0]["oid"]
+        self.assertEqual(self.git("cat-file", "blob", oid), "changed")
         self.assertFalse((self.repo / "marker").exists())
 
     def test_worktree_review_preserves_index_and_next_add(self):
@@ -341,10 +395,21 @@ class CollectorTests(unittest.TestCase):
         original = snapshot()
         self.assertTrue(any(name.startswith("sharedindex.") for name in original))
         self.assertEqual(self.collect("staged")["changes"], [])
-        changes = self.collect("all")["changes"]
+        report = self.collect("all", "--index-path", "app.py")
+        changes = report["changes"]
+        self.assertEqual(self.git("cat-file", "blob", report["index_entries"][0]["oid"]), "original")
         self.assertEqual([(c["layer"], c["path"]) for c in changes],
                          [("unstaged", "app.py"), ("untracked", "new.py")])
         self.assertEqual(snapshot(), original)
+
+    def test_unrelated_shared_indexes_are_not_copied(self):
+        self.commit()
+        gitdir = self.repo / ".git"
+        (gitdir / "sharedindex.backup").mkdir()
+        (gitdir / ("sharedindex." + "a" * 40)).mkdir()
+        self.assertEqual(self.collect("staged")["changes"], [])
+        self.git("update-index", "--split-index")
+        self.assertEqual(self.collect("all")["changes"], [])
 
     def test_linked_worktree_index(self):
         self.commit()

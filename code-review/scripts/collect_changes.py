@@ -2,9 +2,11 @@
 
 import argparse
 from functools import lru_cache
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -21,6 +23,8 @@ def parse_args():
                         choices=["all", "staged", "unstaged", *REVISION_SCOPES])
     parser.add_argument("--base", help="分支审查的目标分支或提交")
     parser.add_argument("--head", help="待审提交或分支，默认 HEAD")
+    parser.add_argument("--index-path", action="append", default=[], help="额外取证的索引路径，相对仓库根目录，可重复")
+    parser.add_argument("--expect-snapshot", help="核对本地审查返回的 HEAD 和索引指纹")
     args = parser.parse_args()
     if not args.repo or args.head == "":
         parser.error("仓库路径和待审版本不能是空字符串")
@@ -30,6 +34,8 @@ def parse_args():
         parser.error("--base 只用于 branch")
     if args.scope not in REVISION_SCOPES and args.head is not None:
         parser.error("--head 只用于 branch、commit 或 repository")
+    if args.scope in REVISION_SCOPES and (args.index_path or args.expect_snapshot is not None):
+        parser.error("--index-path 和 --expect-snapshot 只用于本地改动")
     return args
 
 
@@ -119,7 +125,7 @@ def snapshot_files(repo, head):
                    "mode": mode, "type": kind, "oid": oid}
 
 
-def worktree_options(repo, index):
+def worktree_options(repo, index, records):
     """仅在本次比较中关闭外部过滤器，列出无法由普通 diff 可靠判断的路径。"""
     keys = run_git(repo, "config", "--null", "--list", "--name-only").stdout.split(b"\0")
     drivers = {key[7:].rsplit(b".", 1)[0] for key in keys
@@ -132,7 +138,6 @@ def worktree_options(repo, index):
 
     pending = []
     tracked = bytearray()
-    records = run_git(repo, "ls-files", "-v", "--stage", "-z", index=index).stdout
     for record in records.split(b"\0"):
         if not record:
             continue
@@ -167,17 +172,22 @@ def copy_index(repo, directory):
         return index  # 首次暂存前，Git 用不存在的索引路径表示空索引。
     shutil.copy2(source, index)
 
-    # Git 读取分离索引时会更新共享文件时间戳。让 Git 在临时目录内合并副本。
-    shared = list(source.parent.glob("sharedindex.*"))
-    if shared:
-        for path in shared:
-            if not path.name.endswith(".lock"):
-                shutil.copy2(path, directory / path.name)
+    # 即使 rev-parse --shared-index-path 也会刷新共享文件时间戳。
+    # 只让 Git 在空的临时 Git 目录中解析依赖，缺失时只复制它请求的那一个文件。
+    if any(source.parent.glob("sharedindex.*")):
         common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").rstrip("\r\n")
         (directory / "commondir").write_bytes(common.encode("utf-8") + b"\n")
         shutil.copyfile(source.parent / "HEAD", directory / "HEAD")
-        run_git(repo, "--git-dir=" + directory.as_posix(), "--work-tree=" + repo,
-                "update-index", "--no-split-index", index=index)
+        isolated = ("--git-dir=" + directory.as_posix(), "--work-tree=" + repo)
+        try:
+            run_git(repo, *isolated, "rev-parse", "--shared-index-path", index=index)
+        except subprocess.CalledProcessError as error:
+            match = re.search(rb"[/\\](sharedindex\.(?:[0-9a-f]{40}|[0-9a-f]{64})):", error.stderr)
+            if not match:
+                raise
+            name = match[1].decode("ascii")
+            shutil.copy2(source.parent / name, directory / name)
+            run_git(repo, *isolated, "update-index", "--no-split-index", index=index)
     return index
 
 
@@ -201,19 +211,63 @@ def changed_files(repo, layer, *command, index=None):
     return changes
 
 
-def local_changes(root, scope, result, warnings, directory):
+def local_head(root):
+    try:
+        return resolve_commit(root, "HEAD")
+    except subprocess.CalledProcessError:
+        # 仅在 HEAD 指向尚不存在的分支时接受空基线。
+        ref = git(root, "symbolic-ref", "HEAD").strip()
+        try:
+            run_git(root, "show-ref", "--verify", "--quiet", ref)
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 1:
+                return None
+            raise
+        raise
+
+
+def index_entries(records, items, extra):
+    """只输出相关路径的索引对象，保留冲突阶段及原始路径。"""
+    wanted = {path.encode("utf-8") for path in extra}
+    for item in items:
+        for key in ("path", "old_path"):
+            if key in item:
+                wanted.add(item[key].encode("utf-8") if item[key] is not None
+                           else bytes.fromhex(item[key + "_hex"]))
+    for record in records.split(b"\0"):
+        if not record:
+            continue
+        meta, path = record.split(b"\t", 1)
+        if path in wanted:
+            _, mode, oid, stage = meta.decode("ascii").split()
+            yield {**path_fields(path), "mode": mode, "oid": oid, "stage": int(stage)}
+
+
+def local_changes(root, args, result, warnings, directory):
+    scope = args.scope
+    head = local_head(root)
     index = copy_index(root, directory)
+    records = run_git(root, "ls-files", "-v", "--stage", "-z", index=index).stdout
+    digest = hashlib.sha256((head or "").encode("ascii") + b"\0")
+    digest.update(records)
+    result.update(head=head, snapshot=digest.hexdigest())
+    if args.expect_snapshot is not None and args.expect_snapshot != result["snapshot"]:
+        raise ValueError("HEAD 或索引已变化，请重新收集审查范围。")
     changes = result["changes"]
     # 分开保留两层。即使工作区撤销了暂存的改动，也能看到它。
     if scope in ("all", "staged"):
-        changes.extend(changed_files(root, "staged", "diff", "--cached", index=index))
+        base = [head] if head else []
+        changes.extend(changed_files(root, "staged", "diff", "--cached", *base, index=index))
     if scope in ("all", "unstaged"):
-        options, pending = worktree_options(root, index)
+        options, pending = worktree_options(root, index, records)
         changes.extend(changed_files(root, "unstaged", *options, "-c", "diff.autoRefreshIndex=true",
                                      "diff", index=index))
         if pending:
             result["unverified"] = pending
             warnings.append("部分工作区路径受索引标记、过滤器或子模块边界影响。请核对 unverified，不能据此断言无改动。")
+    result["index_entries"] = list(index_entries(records, changes + result.get("unverified", []), args.index_path))
+    if local_head(root) != head:
+        raise ValueError("收集期间 HEAD 已变化，请重新收集审查范围。")
     if scope == "all":
         paths = run_git(root, "ls-files", "--others", "--exclude-standard", "-z", index=index).stdout
         # 用户可能将系统临时目录设在仓库内，排除本次收集器自己的副本。
@@ -228,7 +282,10 @@ def local_changes(root, scope, result, warnings, directory):
 
 def collect(args):
     requested = Path(args.repo).resolve(strict=True)
-    root = git(requested, "rev-parse", "--show-toplevel").rstrip("\r\n")
+    bare = git(requested, "rev-parse", "--is-bare-repository").strip() == "true"
+    if bare and args.scope not in REVISION_SCOPES:
+        raise ValueError("裸仓库没有工作区，无法审查本地改动。请使用 repository、commit 或 branch。")
+    root = git(requested, "rev-parse", "--absolute-git-dir" if bare else "--show-toplevel").rstrip("\r\n")
     resolved = Path(root).resolve(strict=True)
     if requested != resolved and resolved not in requested.parents:
         raise ValueError(f"Git 返回的仓库根目录 {root} 不包含指定路径 {requested}")
@@ -238,7 +295,7 @@ def collect(args):
 
     if args.scope not in REVISION_SCOPES:
         with tempfile.TemporaryDirectory() as directory:
-            local_changes(root, args.scope, result, warnings, Path(directory).resolve())
+            local_changes(root, args, result, warnings, Path(directory).resolve())
     else:
         head = resolve_commit(root, args.head or "HEAD")
         result["head"] = head
@@ -258,7 +315,7 @@ def collect(args):
             result["merge_base"] = ancestor
             changes.extend(changed_files(root, "branch", "diff", ancestor, head))
     if any("path_hex" in item or "old_path_hex" in item
-           for group in (changes, result.get("unverified", [])) for item in group):
+           for group in (changes, result.get("unverified", []), result.get("index_entries", [])) for item in group):
         warnings.append("存在非 UTF-8 路径。请按 path_hex 或 old_path_hex 核对原始字节，列明未核实项。")
     if warnings:
         result["warnings"] = warnings
@@ -274,7 +331,7 @@ def main():
         print(detail or f"Git 操作失败，退出码为 {exc.returncode}。请检查比较版本及共同历史。", file=sys.stderr)
         if "--no-lazy-fetch" in detail:
             print("请使用支持 --no-lazy-fetch 的 Git。", file=sys.stderr)
-        elif any(word in detail for word in ("object", "tree", "promisor", "lazy fetch")):
+        elif any(word in detail for word in ("object", "bad tree", "promisor", "lazy fetch")):
             print("已禁止自动获取缺失对象。请确认所需对象在本地可用。", file=sys.stderr)
         return 1
     except (OSError, ValueError) as exc:

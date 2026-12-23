@@ -29,7 +29,7 @@
 
 ## 三分钟复算现有结果
 
-在解压后的 `code-review-evals` 目录打开终端。以下命令使用 Python 3.9+ 标准库，生成仓库另需 Git。只复算已保存的回答不会调用模型。
+在解压后的 `code-review-evals` 目录打开终端。以下命令使用 Python 3.9+ 标准库，运行完整测试和生成仓库需要 Git。只复算已保存的回答不会调用模型。
 
 ```powershell
 python -B -m unittest -v
@@ -37,11 +37,13 @@ python score.py results/baseline.json --marks results/baseline.marks.json
 python score.py results/skill.json --marks results/skill.marks.json
 ```
 
-其中 8 项测试实际执行随包的教学代码，检查预设的行为差异。其余测试检查评分器和本轮记录。测试全部通过表示评测材料能工作，模型表现要看两份分数。
+其中 9 项测试执行 8 个教学用例。C03 既检查迭代器行为，也通过真实的 `client.run()` 核对前后版本。其余测试检查样本生成、评分器和本轮记录。测试全部通过表示评测材料能工作，模型表现要看两份分数。
 
 ## 重新发起一次审查
 
-V4.4 在生成仓库、创建裁决表和评分前，都会检查 `cases/` 中的目录名与 `rubric.json` 中的编号是否完全一致。即使原回答和标注同时漏掉同一题，评分也会停止并给出缺失的编号。
+V4.5 在生成仓库、创建裁决表和评分前，都会检查 `cases/` 中的目录名与 `rubric.json` 中的编号是否完全一致。即使原回答和标注同时漏掉同一题，评分也会停止并给出缺失的编号。所有题目都必须有 `before.py`、`staged.py` 和 `contract.md`，包括没有预设缺陷的题目。
+
+生成器隔离用户级忽略规则和属性文件。它会在临时目录中显式暂存样本文件，逐个核对基线和暂存内容，全部成功后才生成目标目录。若中途失败，修复原因后可用原路径重试。
 
 每个根因需要用例内唯一的非空 `id`（保留“待裁定”）、非空的 `file` 和 `reason`、正整数行号组成的非空 `lines` 数组和 P0 至 P3 的 `level`。文件名使用生成仓库中的 `app.py`、`README.md` 或实际存在的 `client.py`。每个行号都必须落在对应文件内，`app.py` 按 `staged.py` 计算行数，工作区的 `worktree.py` 不参与定位。未完成的审查按 [prompt.md](prompt.md) 中的示例填写 `failed`、空的 `findings` 和失败原因。复现 V4.0 原始输入时请使用[当时的评测目录](https://github.com/dadada829/codex-code-review/tree/b9fee5ee4d9450b9363671bc656f33f6f7576c1d/code-review-evals)。
 
