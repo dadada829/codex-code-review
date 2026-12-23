@@ -13,7 +13,7 @@
 
 第一个输入只有一个商品，不会受排序影响。第二个输入没有重复编号，不会受覆盖影响。由此给 [rubric.json](rubric.json) 的 C05 写入两个独立 ID，分别是 `quantity` 和 `order`。在 [test_eval.py](test_eval.py) 的 `test_C05_distinct_causes` 中可以看到对应断言。
 
-再看 C01 和 C02。可选的 `worktree.py` 模拟暂存后又编辑了一次的文件。C01 只有暂存版本有问题，C02 只有工作区有问题。两题都只审暂存区，因此应该一报一不报。
+再看 C01 和 C02。这两题的 `worktree.py` 模拟暂存后又编辑了一次的文件。C01 只有暂存版本有问题，C02 只有工作区有问题。两题都只审暂存区，因此应该一报一不报。
 
 ## 路径如何分工
 
@@ -21,6 +21,7 @@
 | --- | --- |
 | 同级的 `code-review/` | 被测 Skill。正常审查时无需读取本评测目录 |
 | `cases/Cxx/` | 出题人维护业务约定、原实现、暂存实现和可选上下文 |
+| [required_files.json](required_files.json) | 声明每道题依赖的额外输入，缺少时停止生成和评分 |
 | [prepare.py](prepare.py) | 将每题还原为一个真实的本地 Git 仓库 |
 | [prompt.md](prompt.md) | 两组共用的审查任务和返回格式 |
 | [rubric.json](rubric.json)、[grading.md](grading.md) | 评分人持有的参考答案和评分约定 |
@@ -33,15 +34,17 @@
 
 ```powershell
 python -B -m unittest -v
-python score.py results/baseline.json --marks results/baseline.marks.json
-python score.py results/skill.json --marks results/skill.marks.json
+python score.py --replay baseline
+python score.py --replay skill
 ```
+
+`--replay` 只读取 `results/` 内保存的两组回答、裁决和 [V4.0 标准答案](results/rubric.v4.0.json)，并按 [manifest.json](results/manifest.json) 校验标准答案。复算不依赖当前题库。新评测的 `--init` 和 `--marks` 始终检查当前样本和标注。
 
 其中 9 项测试执行 8 个教学用例。C03 既检查迭代器行为，也通过真实的 `client.run()` 核对前后版本。其余测试检查样本生成、评分器和本轮记录。测试全部通过表示评测材料能工作，模型表现要看两份分数。
 
 ## 重新发起一次审查
 
-V4.5 在生成仓库、创建裁决表和评分前，都会检查 `cases/` 中的目录名与 `rubric.json` 中的编号是否完全一致。即使原回答和标注同时漏掉同一题，评分也会停止并给出缺失的编号。所有题目都必须有 `before.py`、`staged.py` 和 `contract.md`，包括没有预设缺陷的题目。
+V4.6 在生成仓库、创建裁决表和评分前，都会检查 `cases/` 中的目录名与 `rubric.json` 中的编号是否完全一致。即使原回答和标注同时漏掉同一题，评分也会停止并给出缺失的编号。所有题目都必须有 `before.py`、`staged.py` 和 `contract.md`，包括没有预设缺陷的题目。另按 `required_files.json` 要求 C03 提供 `client.py`，C01 和 C02 各提供 `worktree.py`。
 
 生成器隔离用户级忽略规则和属性文件。它会在临时目录中显式暂存样本文件，逐个核对基线和暂存内容，全部成功后才生成目标目录。若中途失败，修复原因后可用原路径重试。
 
@@ -73,7 +76,7 @@ python score.py run01.json --marks run01.marks.json
 在新的评测副本中复制 `cases/C05` 为 `cases/C09`，保留旧版结果另存。按以下顺序设计。
 
 1. 先在 `contract.md` 写可观察的业务规则。给出合法输入和期望结果，不泄露具体错误。
-2. 写 `before.py` 和 `staged.py`，尽可能只改变一项行为。有调用方时可放在 `client.py`。只有检查暂存区隔离时才需要 `worktree.py`。
+2. 写 `before.py` 和 `staged.py`，尽可能只改变一项行为。有调用方时可放在 `client.py`。只有检查暂存区隔离时才需要 `worktree.py`。题目依赖这些文件时，在 `required_files.json` 中声明，例如 `"C09": ["client.py"]`。
 3. 给每个独立根因写一个最小反例和一条可推翻它的证据。在 `rubric.json` 加入 C09。没有新增缺陷时填写空的 `bugs` 数组，并写清理由。为新样本增加一条预期行为测试。
-4. 更新题号和评分约定，先冻结答案，再让两个新会话审查 C01 到 C09。历史回放测试 `test_recorded_runs` 使用 [V4.0 输入清单](results/manifest.json) 中的 8 个题号。命令行评分要求 9 题全都在场。扩题后若要用命令行复算旧结果，请在原始评测副本中运行。
+4. 更新题号和评分约定，先冻结答案，再让两个新会话审查 C01 到 C09。历史回放测试 `test_recorded_runs` 使用 [V4.0 输入清单](results/manifest.json) 中的 8 个题号。命令行评分要求 9 题全都在场。扩题后仍可使用 `--replay` 复算原始的两组结果。
 5. 想测真实改进时，优先补充有历史修复证据的真实项目改动。按项目或同一根因分组留出独立样本。已经用来改写 Skill 的题目留作回归，单独统计。

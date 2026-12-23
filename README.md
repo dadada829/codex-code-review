@@ -1,8 +1,8 @@
-# Codex Code Review V4.5
+# Codex Code Review V4.6
 
 用中文向 Codex 发起代码审查。它会按你指定的 Git 版本读取代码，追踪调用方和测试，按影响列出**触发条件、代码位置、实际后果和修复建议**。仅要求审查时保持只读，不改文件、不暂存，也不在远端发表评论。
 
-[快速开始](#快速开始) · [选择审查范围](#选择审查范围) · [V4.5 更新](#v45-更新) · [测试与评测](#测试与评测) · [MIT 许可证](LICENSE)
+[快速开始](#快速开始) · [选择审查范围](#选择审查范围) · [V4.6 更新](#v46-更新) · [测试与评测](#测试与评测) · [MIT 许可证](LICENSE)
 
 ## 审查结果示例
 
@@ -48,7 +48,7 @@ else
 fi
 ```
 
-**已有旧版**时，先找到当前使用的 `code-review/SKILL.md`，查看开头的 `metadata.version`。如果旧版位于 `~/.codex/skills/code-review/`，请在原位置更新，避免重复安装。先备份本地修改，再用新版 `code-review/` 目录替换旧版。V4.5 的版本字段为 `version: "4.5"`。
+**已有旧版**时，先找到当前使用的 `code-review/SKILL.md`，查看开头的 `metadata.version`。如果旧版位于 `~/.codex/skills/code-review/`，请在原位置更新，避免重复安装。先备份本地修改，再用新版 `code-review/` 目录替换旧版。V4.6 的版本字段为 `version: "4.6"`。
 
 在待审项目中新开 Codex 会话，输入一条请求即可开始。
 
@@ -79,7 +79,19 @@ python code-review/scripts/collect_changes.py --repo . --scope repository
 
 分支和标签同名时，用 `refs/heads/release`、`refs/tags/release` 等完整引用或提交 ID 指定版本。浅克隆缺少父提交时，单提交审查会报错，不能据此判断没有变更。
 
-## V4.5 更新
+## V4.6 更新
+
+本版修复 5 个问题，新增 5 项回归测试。
+
+| 场景 | V4.6 的处理方式 |
+| --- | --- |
+| Git 过滤器名称包含 `=` | 分开传入配置键和值，工作区比较时禁用外部过滤器，并保留待核实路径 |
+| `git add -N` 与真正暂存空文件相互切换 | 指纹能识别变化。`intent_to_add` 单独列出相关占位路径，`index_entries` 只保留实际索引对象 |
+| 补查调用方时使用 `./client.py` 或 Windows 路径 | 规范化仓库相对路径，`missing_index_paths` 列出未匹配的请求，并给出警告 |
+| 缺少必要的评测上下文 | 按[必需文件清单](code-review-evals/required_files.json)核对 C03 的调用方和 C01、C02 的工作区样本 |
+| 当前题库发生变化 | `--replay` 使用[冻结的 V4.0 标准答案](code-review-evals/results/rubric.v4.0.json)，复算前核对原始清单中的哈希 |
+
+### V4.5 更新
 
 本版修复 5 个问题，补上 C03 的真实调用测试，共新增 8 项自动化测试。
 
@@ -148,7 +160,7 @@ python code-review/scripts/collect_changes.py --repo . --scope staged --expect-s
 
 ## 测试与评测
 
-### 运行 V4.5 的 54 项自动化测试
+### 运行 V4.6 的 59 项自动化测试
 
 在仓库根目录执行，需要 Python 3.9+ 和支持 `--no-lazy-fetch`、`git init -b` 的 Git。
 
@@ -159,19 +171,19 @@ python -B -m unittest discover -s code-review-evals -v
 
 | 测试集 | 数量 | 检查内容 |
 | --- | ---: | --- |
-| [Skill 本体](tests/) | 28 | 在临时 Git 仓库中验证六种审查范围和 Git 边界情况，检查入口与资源链接 |
-| [评测工具](code-review-evals/test_eval.py) | 26 | 验证 8 个教学用例的行为、标注校验、失败处理和评分回放 |
+| [Skill 本体](tests/) | 31 | 在临时 Git 仓库中验证六种审查范围和 Git 边界情况，检查入口与资源链接 |
+| [评测工具](code-review-evals/test_eval.py) | 28 | 验证 8 个教学用例的行为、标注校验、失败处理和评分回放 |
 
 ### 复算 V4.0 的历史对照结果
 
-上述自动化测试验证脚本和评测材料的行为。**V4.5 尚未重新开展模型对照评测。** 在 [V4.0 的一次对照](code-review-evals/results/report.md)中，普通审查组和 Skill 组均检出了 8 个合成 Python 仓库中的全部 5 个预设缺陷，均无误报。这批样本尚未显示 Skill 提高了检出率。
+上述自动化测试验证脚本和评测材料的行为。**V4.6 尚未重新开展模型对照评测。** 在 [V4.0 的一次对照](code-review-evals/results/report.md)中，普通审查组和 Skill 组均检出了 8 个合成 Python 仓库中的全部 5 个预设缺陷，均无误报。这批样本尚未显示 Skill 提高了检出率。
 
 以下命令从仓库根目录运行，复算已保存的回答，无需调用模型。
 
 ```sh
 cd code-review-evals
-python score.py results/baseline.json --marks results/baseline.marks.json
-python score.py results/skill.json --marks results/skill.marks.json
+python score.py --replay baseline
+python score.py --replay skill
 ```
 
 复现当时的输入可查阅[历史文件清单](code-review-evals/results/manifest.json)和[V4.0 源码](https://github.com/dadada829/codex-code-review/tree/b9fee5ee4d9450b9363671bc656f33f6f7576c1d)。要为新版本发起对照评测或自己添加用例，请参阅[评测教程](code-review-evals/README.md)。

@@ -36,6 +36,11 @@ def parse_args():
         parser.error("--head 只用于 branch、commit 或 repository")
     if args.scope in REVISION_SCOPES and (args.index_path or args.expect_snapshot is not None):
         parser.error("--index-path 和 --expect-snapshot 只用于本地改动")
+    # 只做词法规范化。调用方可能只存在于索引中，不能跟随磁盘上的链接。
+    paths = [Path(name) for name in args.index_path]
+    if any(path.anchor or not path.parts or ".." in path.parts for path in paths):
+        parser.error("--index-path 需要仓库内的相对文件名，不能包含 ..")
+    args.index_path = [path.as_posix() for path in paths]
     return args
 
 
@@ -48,9 +53,15 @@ def git_environment():
     return {key: value for key, value in os.environ.items() if key not in names}
 
 
-def run_git(repo, *args, data=b"", index=None):
+def run_git(repo, *args, data=b"", index=None, config=None):
     """保留路径中的空白和 NUL 分隔符。提交说明可能使用非 UTF-8 编码。"""
     env = {**git_environment(), "LC_ALL": "C"}
+    # 分开传键和值，避免 -c 在过滤器名称中的第一个等号处截断配置键。
+    if config:
+        env["GIT_CONFIG_COUNT"] = str(len(config))
+        for number, (key, value) in enumerate(config.items()):
+            env[f"GIT_CONFIG_KEY_{number}"] = key
+            env[f"GIT_CONFIG_VALUE_{number}"] = value
     if index is not None:
         env["GIT_INDEX_FILE"] = str(index)
         args = ("-c", "core.splitIndex=false", "-c", "core.hooksPath=" + os.devnull, *args)
@@ -130,11 +141,11 @@ def worktree_options(repo, index, records):
     keys = run_git(repo, "config", "--null", "--list", "--name-only").stdout.split(b"\0")
     drivers = {key[7:].rsplit(b".", 1)[0] for key in keys
                if key.startswith(b"filter.") and key.endswith((b".clean", b".process"))}
-    options = []
+    options = {}
     for driver in sorted(drivers):
         name = driver.decode("utf-8")
-        for setting in ("clean=", "process=", "required=false"):
-            options.extend(("-c", f"filter.{name}.{setting}"))
+        for setting, value in (("clean", ""), ("process", ""), ("required", "false")):
+            options[f"filter.{name}.{setting}"] = value
 
     pending = []
     tracked = bytearray()
@@ -191,12 +202,12 @@ def copy_index(repo, directory):
     return index
 
 
-def changed_files(repo, layer, *command, index=None):
+def changed_files(repo, layer, *command, index=None, config=None):
     """解析 --name-status -z。重命名记录比普通记录多一个旧路径。"""
     # 只比较子模块指针，避免递归检查子模块工作区时调用其本地过滤器。
     submodules = "dirty" if layer == "unstaged" else "none"
     data = run_git(repo, *command, "--no-ext-diff", "--no-textconv", "--ignore-submodules=" + submodules,
-                   "--name-status", "-z", "-M", "--", index=index).stdout
+                   "--name-status", "-z", "-M", "--", index=index, config=config).stdout
     fields = iter(data.split(b"\0"))
     changes = []
     for status in fields:
@@ -226,21 +237,47 @@ def local_head(root):
         raise
 
 
-def index_entries(records, items, extra):
+def intent_paths(repo, index, records):
+    """git add -N 与真正的空文件显示相同的对象 ID，只有后者进入提交树。"""
+    empty = run_git(repo, "hash-object", "--stdin", index=index).stdout.strip()
+    marker = b" " + empty + b" 0\t"
+    if marker not in records:
+        return set()
+    candidates = {row.split(b"\t", 1)[1] for row in records.split(b"\0")
+                  if row.partition(b"\t")[0].endswith(marker[:-1])}
+    # 对空树比较，不依赖 HEAD，也不写入任何 Git 对象。
+    tree = run_git(repo, "hash-object", "-t", "tree", "--stdin", index=index).stdout.decode("ascii").strip()
+    paths = run_git(repo, "diff", "--cached", "--ita-invisible-in-index", "--no-renames",
+                    "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+                    "--name-only", "-z", tree, "--", index=index).stdout
+    return candidates.difference(paths.split(b"\0"))
+
+
+def collect_entries(result, records, extra, intents, warnings):
     """只输出相关路径的索引对象，保留冲突阶段及原始路径。"""
     wanted = {path.encode("utf-8") for path in extra}
-    for item in items:
+    missing = wanted.copy()
+    for item in result["changes"] + result.get("unverified", []):
         for key in ("path", "old_path"):
             if key in item:
                 wanted.add(item[key].encode("utf-8") if item[key] is not None
                            else bytes.fromhex(item[key + "_hex"]))
+    entries = []
     for record in records.split(b"\0"):
         if not record:
             continue
         meta, path = record.split(b"\t", 1)
         if path in wanted:
+            missing.discard(path)
+            if path in intents:
+                result.setdefault("intent_to_add", []).append(path_fields(path))
+                continue
             _, mode, oid, stage = meta.decode("ascii").split()
-            yield {**path_fields(path), "mode": mode, "oid": oid, "stage": int(stage)}
+            entries.append({**path_fields(path), "mode": mode, "oid": oid, "stage": int(stage)})
+    result["index_entries"] = entries
+    if missing:
+        result["missing_index_paths"] = [path.decode("utf-8") for path in sorted(missing)]
+        warnings.append("部分补查路径未在索引中找到，请核对 missing_index_paths。")
 
 
 def local_changes(root, args, result, warnings, directory):
@@ -248,8 +285,11 @@ def local_changes(root, args, result, warnings, directory):
     head = local_head(root)
     index = copy_index(root, directory)
     records = run_git(root, "ls-files", "-v", "--stage", "-z", index=index).stdout
+    intents = intent_paths(root, index, records)
     digest = hashlib.sha256((head or "").encode("ascii") + b"\0")
     digest.update(records)
+    for path in sorted(intents):
+        digest.update(b"\0" + path)
     result.update(head=head, snapshot=digest.hexdigest())
     if args.expect_snapshot is not None and args.expect_snapshot != result["snapshot"]:
         raise ValueError("HEAD 或索引已变化，请重新收集审查范围。")
@@ -257,15 +297,16 @@ def local_changes(root, args, result, warnings, directory):
     # 分开保留两层。即使工作区撤销了暂存的改动，也能看到它。
     if scope in ("all", "staged"):
         base = [head] if head else []
-        changes.extend(changed_files(root, "staged", "diff", "--cached", *base, index=index))
+        changes.extend(changed_files(root, "staged", "diff", "--cached", "--ita-invisible-in-index",
+                                     *base, index=index))
     if scope in ("all", "unstaged"):
         options, pending = worktree_options(root, index, records)
-        changes.extend(changed_files(root, "unstaged", *options, "-c", "diff.autoRefreshIndex=true",
-                                     "diff", index=index))
+        changes.extend(changed_files(root, "unstaged", "-c", "diff.autoRefreshIndex=true",
+                                     "diff", index=index, config=options))
         if pending:
             result["unverified"] = pending
             warnings.append("部分工作区路径受索引标记、过滤器或子模块边界影响。请核对 unverified，不能据此断言无改动。")
-    result["index_entries"] = list(index_entries(records, changes + result.get("unverified", []), args.index_path))
+    collect_entries(result, records, args.index_path, intents, warnings)
     if local_head(root) != head:
         raise ValueError("收集期间 HEAD 已变化，请重新收集审查范围。")
     if scope == "all":
@@ -315,7 +356,8 @@ def collect(args):
             result["merge_base"] = ancestor
             changes.extend(changed_files(root, "branch", "diff", ancestor, head))
     if any("path_hex" in item or "old_path_hex" in item
-           for group in (changes, result.get("unverified", []), result.get("index_entries", [])) for item in group):
+           for group in (changes, result.get("unverified", []), result.get("index_entries", []),
+                         result.get("intent_to_add", [])) for item in group):
         warnings.append("存在非 UTF-8 路径。请按 path_hex 或 old_path_hex 核对原始字节，列明未核实项。")
     if warnings:
         result["warnings"] = warnings

@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 import prepare
-from score import load, score, template
+from score import load, replay, score, template
 
 ROOT = Path(__file__).resolve().parent
 
@@ -84,6 +84,15 @@ class SampleBehavior(unittest.TestCase):
 
 class DatasetIntegrity(unittest.TestCase):
     def test_missing_clean_case_inputs_stop_all_steps(self):
+        for name in ("before.py", "staged.py", "contract.md"):
+            self.check_missing_input("C02", name)
+
+    def test_missing_required_context_stops_all_steps(self):
+        for key, name in (("C03", "client.py"), ("C01", "worktree.py"), ("C02", "worktree.py")):
+            with self.subTest(case=key, name=name):
+                self.check_missing_input(key, name)
+
+    def check_missing_input(self, key, name):
         gold = load(ROOT / "rubric.json")
         raw = load(ROOT / "results/skill.json")
         marks = load(ROOT / "results/skill.marks.json")
@@ -91,18 +100,33 @@ class DatasetIntegrity(unittest.TestCase):
             root = Path(tmp) / "eval"
             shutil.copytree(ROOT / "cases", root / "cases")
             shutil.copyfile(ROOT / "rubric.json", root / "rubric.json")
+            shutil.copyfile(ROOT / "required_files.json", root / "required_files.json")
             shutil.copyfile(ROOT / "prompt.md", root / "prompt.md")
             out = root / "out"
             with patch("score.HERE", root), patch.object(prepare, "HERE", root):
-                for name in ("before.py", "staged.py", "contract.md"):
-                    missing = root / "cases/C02" / name
-                    missing.unlink()
-                    for action in (lambda: template(gold, raw), lambda: score(gold, raw, marks),
-                                   lambda: prepare.prepare(out)):
-                        with self.assertRaisesRegex(ValueError, "C02.*" + name):
-                            action()
-                    self.assertFalse(out.exists())
-                    shutil.copyfile(ROOT / "cases/C02" / name, missing)
+                (root / "cases" / key / name).unlink()
+                for action in (lambda: template(gold, raw), lambda: score(gold, raw, marks),
+                               lambda: prepare.prepare(out)):
+                    with self.assertRaisesRegex(ValueError, key + ".*" + name):
+                        action()
+                self.assertFalse(out.exists())
+
+    def test_replay_is_independent_of_current_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(ROOT / "results", root / "results")
+            current = load(ROOT / "rubric.json")
+            current["C03"]["control"] += " 修改当前说明。"
+            (root / "rubric.json").write_text(json.dumps(current), encoding="utf-8")
+            shutil.copyfile(ROOT / "score.py", root / "score.py")
+            cmd = [sys.executable, "-B", "-X", "utf8", "score.py", "--replay", "skill"]
+            result = subprocess.run(cmd, cwd=root, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), load(root / "results/skill.score.json"))
+            (root / "results/rubric.v4.0.json").write_bytes(b"{}")
+            altered = subprocess.run(cmd, cwd=root, capture_output=True)
+            self.assertNotEqual(altered.returncode, 0)
+            self.assertIn("快照", altered.stderr.decode("utf-8"))
 
     def test_prepare_ignores_user_exclusions(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -161,8 +185,7 @@ class Scoring(unittest.TestCase):
         ids = {path.split("/")[2] for path in manifest if path.startswith("code-review-evals/cases/")}
         self.template = partial(template, case_ids=ids)
         self.score = partial(score, case_ids=ids)
-        current = load(ROOT / "rubric.json")
-        self.gold = {key: current[key] for key in sorted(ids)}
+        self.gold = load(ROOT / "results/rubric.v4.0.json")
         self.marks = load(ROOT / "results/skill.marks.json")
 
     def recalculate(self):
@@ -172,9 +195,7 @@ class Scoring(unittest.TestCase):
 
     def test_recorded_runs(self):
         for group in ("baseline", "skill"):
-            folder = ROOT / "results"
-            result = self.score(self.gold, load(folder / (group + ".json")), load(folder / (group + ".marks.json")))
-            self.assertEqual(result, load(folder / (group + ".score.json")))
+            self.assertEqual(replay(group), load(ROOT / "results" / (group + ".score.json")))
 
     def test_duplicate_is_not_another_hit(self):
         self.raw["C05"]["findings"].append(self.raw["C05"]["findings"][0])

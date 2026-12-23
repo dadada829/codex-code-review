@@ -47,10 +47,13 @@ def staged_sources(case):
 def validate_rubric(gold, *, case_ids=None):
     require(isinstance(gold, dict) and gold, "标注必须是非空对象")
     cases = {path.name: path for path in (HERE / "cases").iterdir() if path.is_dir()}
-    # 默认按当前样本目录校验。只有历史回放显式传入该轮清单中的题号。
+    # 评分器的单元测试可以指定固定题集。命令行的新评测必须覆盖全部样本。
     expected = cases.keys() if case_ids is None else case_ids
     mismatch = sorted(expected ^ gold.keys())
     require(not mismatch, "样本目录与标注编号不一致：" + "、".join(mismatch))
+    required = load(HERE / "required_files.json")
+    require(isinstance(required, dict) and required.keys() <= cases.keys(),
+            "required_files.json 应按现有题号列出额外的必需文件")
     for key, case in gold.items():
         require(nonempty(key), "标注缺少用例编号")
         require(key in cases, key + " 缺少样本目录")
@@ -58,8 +61,14 @@ def validate_rubric(gold, *, case_ids=None):
         # 无缺陷样本也需要完整的基线、待审版本和业务约定。
         for source in (cases[key] / "before.py", *sources.values()):
             require(source.is_file(), f"{key} 缺少样本文件 {source.name}")
-        for name in ("client.py", "worktree.py"):
+        extras = required.get(key, [])
+        allowed = ("client.py", "worktree.py")
+        require(isinstance(extras, list) and all(name in allowed for name in extras),
+                f"{key} 的必需文件列表只能包含 client.py 或 worktree.py")
+        for name in allowed:
             optional = cases[key] / name
+            if name in extras:
+                require(optional.is_file(), f"{key} 缺少样本文件 {name}")
             require(not optional.exists() or optional.is_file(), f"{key} 的 {name} 必须是文件")
         lengths = {}
         require(isinstance(case, dict) and isinstance(case.get("bugs"), list), key + " 缺少 bugs 数组")
@@ -86,6 +95,10 @@ def validate_rubric(gold, *, case_ids=None):
 
 def template(gold, reviews, *, case_ids=None):
     validate_rubric(gold, case_ids=case_ids)
+    return review_template(gold, reviews)
+
+
+def review_template(gold, reviews):
     require(isinstance(reviews, dict) and reviews.keys() == gold.keys(), "审查结果编号与标注不一致")
     labels = {}
     for key, review in reviews.items():
@@ -108,7 +121,25 @@ def ratio(n, d):
 
 
 def score(gold, reviews, decisions, *, case_ids=None):
-    expected = template(gold, reviews, case_ids=case_ids)
+    validate_rubric(gold, case_ids=case_ids)
+    return calculate(gold, reviews, decisions)
+
+
+def replay(group):
+    """回放固定的 V4.0 回答和裁决。历史标注由原始清单校验，与当前题库无关。"""
+    require(group in ("baseline", "skill"), "未知的历史评测组")
+    folder = HERE / "results"
+    manifest = load(folder / "manifest.json")
+    snapshot = folder / "rubric.v4.0.json"
+    data = snapshot.read_bytes()
+    require(hashlib.sha256(data).hexdigest() == manifest["code-review-evals/rubric.json"],
+            "V4.0 标准答案快照与原始清单不符")
+    gold = json.loads(data, object_pairs_hook=unique_keys)
+    return calculate(gold, load(folder / (group + ".json")), load(folder / (group + ".marks.json")))
+
+
+def calculate(gold, reviews, decisions):
+    expected = review_template(gold, reviews)
     require(isinstance(decisions, dict) and decisions.get("source") == expected["source"],
             "原回答或标准答案发生变化，请重新生成裁决表")
     labels = decisions.get("labels")
@@ -160,12 +191,20 @@ def score(gold, reviews, decisions, *, case_ids=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("reviews", type=Path, help="审查原始 JSON")
+    parser.add_argument("reviews", nargs="?", type=Path, help="审查原始 JSON")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--init", type=Path, help="新建一份待人工填写的裁决表")
     action.add_argument("--marks", type=Path, help="读取人工填写的裁决表并计算指标")
+    action.add_argument("--replay", choices=("baseline", "skill"), help="用冻结的 V4.0 标注复算历史回答")
     args = parser.parse_args()
     try:
+        if args.replay:
+            if args.reviews:
+                parser.error("--replay 只读取已保存的历史回答，不接受外部回答文件")
+            print(json.dumps(replay(args.replay), indent=2))
+            return
+        if not args.reviews:
+            parser.error("请提供审查原始 JSON")
         gold = load(HERE / "rubric.json")
         reviews = load(args.reviews)
         if args.init:

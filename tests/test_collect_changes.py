@@ -144,6 +144,40 @@ class CollectorTests(unittest.TestCase):
         self.git("commit", "-qm", "move HEAD only")
         self.collect("all", "--expect-snapshot", newer["snapshot"], error=1)
 
+    def test_intent_to_add_is_not_a_staged_blob(self):
+        self.commit()
+        (self.repo / "empty.py").write_bytes(b"")
+        self.git("add", "-N", "empty.py")
+        intent = self.collect("staged", "--index-path", "empty.py")
+        self.assertEqual(intent["changes"], [])
+        self.assertEqual(intent["index_entries"], [])
+        self.assertEqual(intent["intent_to_add"], [{"path": "empty.py"}])
+        unstaged = self.collect("all")
+        self.assertEqual(unstaged["changes"], [{"layer": "unstaged", "status": "A", "path": "empty.py"}])
+        self.assertEqual(unstaged["snapshot"], intent["snapshot"])
+        self.git("add", "empty.py")
+        self.collect("staged", "--expect-snapshot", intent["snapshot"], error=1)
+        added = self.collect("staged")
+        self.assertEqual(added["index_entries"][0]["oid"], self.git("rev-parse", ":empty.py"))
+        self.git("rm", "--cached", "-q", "empty.py")
+        self.git("add", "-N", "empty.py")
+        self.collect("all", "--expect-snapshot", added["snapshot"], error=1)
+
+    def test_index_path_normalization_and_missing(self):
+        (self.repo / "src").mkdir()
+        self.commit("src/client.py")
+        token = self.collect("staged")["snapshot"]
+        paths = ["./src/client.py", "src/./client.py"]
+        if os.name == "nt":
+            paths.append(r".\src\client.py")
+        for path in paths:
+            report = self.collect("staged", "--expect-snapshot", token, "--index-path", path,
+                                  "--index-path", "absent.py")
+            self.assertEqual([e["path"] for e in report["index_entries"]], ["src/client.py"])
+            self.assertEqual(report["missing_index_paths"], ["absent.py"])
+            self.assertTrue(report["warnings"])
+        self.collect("staged", "--index-path", "../outside", error=2)
+
     def test_index_rename_and_deletion(self):
         self.commit()
         self.git("mv", "app.py", "renamed.py")
@@ -341,6 +375,21 @@ class CollectorTests(unittest.TestCase):
             self.assertIn({"path": "app.py", "reason": "filter"}, result["unverified"])
             self.assertTrue(result["warnings"])
             self.git("config", "filter.demo.process", "echo ran >marker && exit 1")
+
+    def test_filter_name_with_equals(self):
+        self.commit()
+        self.commit(".gitattributes", "app.py filter=demo=foo\n")
+        marker = self.repo / "marker"
+        self.git("config", "filter.demo=foo.required", "true")
+        (self.repo / "app.py").write_bytes(b"changed\n")
+        for setting, command in [("clean", "echo ran >marker && cat"),
+                                 ("process", "echo ran >marker && exit 1")]:
+            self.git("config", "filter.demo=foo." + setting, command)
+            for scope in ("unstaged", "all"):
+                report = self.collect(scope)
+                self.assertFalse(marker.exists())
+                self.assertIn({"reason": "filter", "path": "app.py"}, report["unverified"])
+                self.assertIn({"layer": "unstaged", "status": "M", "path": "app.py"}, report["changes"])
 
     def test_documented_diffs_use_raw_content(self):
         self.commit()

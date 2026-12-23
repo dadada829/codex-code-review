@@ -2,7 +2,7 @@
 name: code-review
 description: 用户要求审查整个仓库、检查本地改动、Review 提交、分支或 PR 时使用。全仓库审查覆盖现有缺陷，变更审查聚焦新引入或扩大的问题。单纯解释代码或实现功能时跳过。
 metadata:
-  version: "4.5"
+  version: "4.6"
 ---
 
 # 代码审查
@@ -42,13 +42,16 @@ python "SKILL_DIR/scripts/collect_changes.py" --repo "REPO" --scope staged
 
 本地范围返回基线 `head`（首次提交前为 null）、HEAD 与索引的指纹 `snapshot` 和相关路径的 `index_entries`。保留首次清单。按路径匹配 `stage=0` 的条目，用 `oid` 读取当时的内容。若只有冲突阶段 1 至 3，列为未解决冲突。已删除路径从基线核对。子模块的 `mode=160000` 只比较提交 ID。
 
-补查调用方、配置或测试时，用原来的范围和指纹重新运行收集器，可重复指定相对仓库根目录的文件名。例如下面的命令中，SNAPSHOT 替换为首次返回的指纹。
+补查调用方、配置或测试时，用原来的范围和指纹重新运行收集器，可重复指定相对仓库根目录的文件名。允许 `./` 前缀和 Windows 本机路径分隔符。绝对路径和包含 `..` 路径段的参数会被拒绝。下面的命令中，SNAPSHOT 替换为首次返回的指纹。
 
 ```text
 python "SKILL_DIR/scripts/collect_changes.py" --repo "REPO" --scope staged --expect-snapshot SNAPSHOT --index-path "client.py" --index-path "README.md"
 ```
 
-出结论前再用原范围和 `--expect-snapshot` 核对一次。指纹不符时重新收集并重查受影响的证据，无法核实时说明缺口。指纹不包含工作区和未跟踪文件，涉及磁盘内容时另行核对文件是否变化。
+- `missing_index_paths` 列出索引中未找到的补查路径。先核对拼写、大小写和删除记录。无法取得必要证据时说明缺口，不能用工作区版本代替暂存版本。
+- `intent_to_add` 列出相关的 `git add -N` 占位路径。它们没有待提交的文件内容。审查未暂存新增时直接核对磁盘版本，不能把占位条目当成空文件。
+
+出结论前再用原范围和 `--expect-snapshot` 核对一次。指纹包含待添加标记。指纹不符时重新收集并重查受影响的证据，无法核实时说明缺口。指纹不包含工作区和未跟踪文件，涉及磁盘内容时另行核对文件是否变化。
 
 先核对 `warnings` 和 `unverified`。只有变更清单为空且请求范围内没有未核实项时，才能报告没有变更。对 `all` 和 `unstaged` 按 `reason` 处理工作区路径。
 
