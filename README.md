@@ -75,3 +75,7 @@ python score.py results/skill.json --marks results/skill.marks.json
 ```
 
 V4.0 的一次对照中，两组都检出了 8 个合成 Python 用例中的全部 5 个预设缺陷，均无误报。这批样本尚未显示 Skill 提高了检出率。要发起新一轮模型审查或添加自己的用例，请参阅[评测教程](code-review-evals/README.md)。
+
+## 许可证
+
+本项目采用 [MIT 许可证](LICENSE)。
