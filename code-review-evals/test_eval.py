@@ -1,6 +1,5 @@
 """从本目录运行 python -B -m unittest -v。只执行随包提供的合成用例。"""
 from datetime import date
-from functools import partial
 import json
 import os
 from pathlib import Path
@@ -14,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import prepare
-from score import load, replay, score, template
+from score import calculate, load, replay, review_template, score, template
 
 ROOT = Path(__file__).resolve().parent
 
@@ -128,6 +127,32 @@ class DatasetIntegrity(unittest.TestCase):
             self.assertNotEqual(altered.returncode, 0)
             self.assertIn("快照", altered.stderr.decode("utf-8"))
 
+    def test_replay_rejects_changed_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "results"
+            shutil.copytree(ROOT / "results", folder)
+            with patch("score.HERE", root):
+                for group in ("baseline", "skill"):
+                    for suffix in (".marks.json", ".score.json", ".json"):
+                        path = folder / (group + suffix)
+                        data = load(path)
+                        if suffix == ".marks.json":
+                            data["labels"]["C01"] = [None]
+                        elif suffix == ".score.json":
+                            data["metrics"]["f1"] = 0.8
+                        else:
+                            data["C01"]["note"] += "!"
+                        path.write_text(json.dumps(data), encoding="utf-8")
+                        with self.subTest(file=path.name), self.assertRaisesRegex(ValueError, path.name):
+                            replay(group)
+                        shutil.copyfile(ROOT / "results" / path.name, path)
+
+    def test_replay_checks_recalculated_score(self):
+        with patch("score.calculate", return_value={"metrics": {"f1": 0.8}}):
+            with self.assertRaisesRegex(ValueError, "复算结果"):
+                replay("skill")
+
     def test_prepare_ignores_user_exclusions(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -178,20 +203,66 @@ class DatasetIntegrity(unittest.TestCase):
             self.assertNotIn(f"](../{name})", report)
 
 
+class RubricValidation(unittest.TestCase):
+    def setUp(self):
+        self.gold = load(ROOT / "rubric.json")
+        self.raw = {key: {"status": "ok", "findings": [], "note": "已检查"} for key in self.gold}
+
+    def test_invalid_rubric_rejected_before_marking_and_scoring(self):
+        bugs = self.gold["C03"]["bugs"]
+        original = bugs[0]
+        for field, value in [("level", "P9"), ("lines", [0]), ("lines", ["3"]), ("lines", []),
+                             ("lines", [True]), ("file", " "), ("reason", ""), ("id", None),
+                             ("id", "待裁定")]:
+            with self.subTest(field=field, value=value):
+                bugs[0] = {**original, field: value}
+                with self.assertRaisesRegex(ValueError, "C03"):
+                    template(self.gold, self.raw)
+                with self.assertRaisesRegex(ValueError, "C03"):
+                    score(self.gold, self.raw, {})
+        bugs[:] = [original, original]
+        with self.assertRaisesRegex(ValueError, "C03"):
+            template(self.gold, self.raw)
+
+    def test_rubric_locations_match_staged_files(self):
+        bug = self.gold["C03"]["bugs"][0]
+        for file, lines in [("missing.py", [1]), ("before.py", [1]), ("app.py", [2, 999]),
+                            ("client.py", [999]), ("../app.py", [1])]:
+            with self.subTest(file=file, lines=lines):
+                bug.update(file=file, lines=lines)
+                with self.assertRaisesRegex(ValueError, "C03"):
+                    template(self.gold, self.raw)
+                with self.assertRaisesRegex(ValueError, "C03"):
+                    score(self.gold, self.raw, {})
+        bug.update(file="client.py", lines=[5])
+        template(self.gold, self.raw)
+
+
 class Scoring(unittest.TestCase):
     def setUp(self):
         self.raw = load(ROOT / "results/skill.json")
-        manifest = load(ROOT / "results/manifest.json")
-        ids = {path.split("/")[2] for path in manifest if path.startswith("code-review-evals/cases/")}
-        self.template = partial(template, case_ids=ids)
-        self.score = partial(score, case_ids=ids)
         self.gold = load(ROOT / "results/rubric.v4.0.json")
         self.marks = load(ROOT / "results/skill.marks.json")
 
     def recalculate(self):
-        draft = self.template(self.gold, self.raw)
+        draft = review_template(self.gold, self.raw)
         draft["labels"] = self.marks["labels"]
-        return self.score(self.gold, self.raw, draft)
+        return calculate(self.gold, self.raw, draft)
+
+    def test_scoring_ignores_current_sample_line_numbers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(ROOT / "cases", root / "cases")
+            shutil.copytree(ROOT / "results", root / "results")
+            shutil.copyfile(ROOT / "required_files.json", root / "required_files.json")
+            (root / "cases/C03/staged.py").write_text(
+                'def summarize(rows):\n    return sum(1 for _ in rows), [r["name"] for r in rows]\n',
+                encoding="utf-8")
+            current = load(ROOT / "rubric.json")
+            current["C03"]["bugs"][0]["lines"] = [2]
+            (root / "rubric.json").write_text(json.dumps(current), encoding="utf-8")
+            with patch("score.HERE", root):
+                self.assertEqual(self.recalculate(), load(root / "results/skill.score.json"))
 
     def test_recorded_runs(self):
         for group in ("baseline", "skill"):
@@ -220,35 +291,6 @@ class Scoring(unittest.TestCase):
         self.assertEqual(result["counts"]["exact_cases"], 7)
         self.assertEqual(result["counts"]["failed"], ["C02"])
 
-    def test_invalid_rubric_rejected_before_marking_and_scoring(self):
-        bugs = self.gold["C03"]["bugs"]
-        original = bugs[0]
-        for field, value in [("level", "P9"), ("lines", [0]), ("lines", ["3"]), ("lines", []),
-                             ("lines", [True]), ("file", " "), ("reason", ""), ("id", None),
-                             ("id", "待裁定")]:
-            with self.subTest(field=field, value=value):
-                bugs[0] = {**original, field: value}
-                with self.assertRaisesRegex(ValueError, "C03"):
-                    self.template(self.gold, self.raw)
-                with self.assertRaisesRegex(ValueError, "C03"):
-                    self.score(self.gold, self.raw, self.marks)
-        bugs[:] = [original, original]
-        with self.assertRaisesRegex(ValueError, "C03"):
-            self.template(self.gold, self.raw)
-
-    def test_rubric_locations_match_staged_files(self):
-        bug = self.gold["C03"]["bugs"][0]
-        for file, lines in [("missing.py", [1]), ("before.py", [1]), ("app.py", [2, 4]),
-                            ("client.py", [999]), ("../app.py", [1])]:
-            with self.subTest(file=file, lines=lines):
-                bug.update(file=file, lines=lines)
-                with self.assertRaisesRegex(ValueError, "C03"):
-                    self.template(self.gold, self.raw)
-                with self.assertRaisesRegex(ValueError, "C03"):
-                    self.score(self.gold, self.raw, self.marks)
-        bug.update(file="client.py", lines=[5])
-        self.template(self.gold, self.raw)
-
     def test_failed_example_in_prompt(self):
         prompt = (ROOT / "prompt.md").read_text("utf-8")
         _, fence, block = prompt.partition("```json")
@@ -262,7 +304,7 @@ class Scoring(unittest.TestCase):
         self.assertEqual(result["cases"]["C03"]["unassessed"], ["iterator"])
         example["findings"] = self.raw["C01"]["findings"]
         with self.assertRaisesRegex(ValueError, "C03"):
-            self.template(self.gold, self.raw)
+            review_template(self.gold, self.raw)
 
     def test_missing_case(self):
         del self.raw["C08"]
@@ -271,12 +313,12 @@ class Scoring(unittest.TestCase):
 
     def test_pending_mark(self):
         with self.assertRaises(ValueError):
-            self.score(self.gold, self.raw, self.template(self.gold, self.raw))
+            calculate(self.gold, self.raw, review_template(self.gold, self.raw))
 
     def test_changed_answer(self):
         self.raw["C01"]["findings"][0]["line"] = 1
         with self.assertRaises(ValueError):
-            self.score(self.gold, self.raw, self.marks)
+            calculate(self.gold, self.raw, self.marks)
 
     def test_no_findings(self):
         for key in self.raw:

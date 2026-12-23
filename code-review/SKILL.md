@@ -2,7 +2,7 @@
 name: code-review
 description: 用户要求审查整个仓库、检查本地改动、Review 提交、分支或 PR 时使用。全仓库审查覆盖现有缺陷，变更审查聚焦新引入或扩大的问题。单纯解释代码或实现功能时跳过。
 metadata:
-  version: "4.6"
+  version: "4.7"
 ---
 
 # 代码审查
@@ -48,7 +48,8 @@ python "SKILL_DIR/scripts/collect_changes.py" --repo "REPO" --scope staged
 python "SKILL_DIR/scripts/collect_changes.py" --repo "REPO" --scope staged --expect-snapshot SNAPSHOT --index-path "client.py" --index-path "README.md"
 ```
 
-- `missing_index_paths` 列出索引中未找到的补查路径。先核对拼写、大小写和删除记录。无法取得必要证据时说明缺口，不能用工作区版本代替暂存版本。
+- 对非 UTF-8 路径，使用 `--index-path-hex HEX` 原样传入 `path_hex` 或 `old_path_hex` 中的十六进制字符串。参数可重复，也可与 `--index-path` 同用。按原始字节匹配，路径段用 Git 的斜杠分隔，保留首次指纹。
+- `missing_index_paths` 和 `missing_index_paths_hex` 分别列出索引中未找到的普通路径和十六进制路径。先核对拼写、大小写和删除记录。无法取得必要证据时说明缺口，不能用工作区版本代替暂存版本。
 - `intent_to_add` 列出相关的 `git add -N` 占位路径。它们没有待提交的文件内容。审查未暂存新增时直接核对磁盘版本，不能把占位条目当成空文件。
 
 出结论前再用原范围和 `--expect-snapshot` 核对一次。指纹包含待添加标记。指纹不符时重新收集并重查受影响的证据，无法核实时说明缺口。指纹不包含工作区和未跟踪文件，涉及磁盘内容时另行核对文件是否变化。

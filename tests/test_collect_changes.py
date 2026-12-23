@@ -178,6 +178,34 @@ class CollectorTests(unittest.TestCase):
             self.assertTrue(report["warnings"])
         self.collect("staged", "--index-path", "../outside", error=2)
 
+    def test_index_path_hex_unchanged_caller(self):
+        self.commit()
+        oid = self.git("rev-parse", "HEAD:app.py")
+        caller = b"legacy/\xb1\xa8.py"
+        self.git("update-index", "-z", "--index-info",
+                 stdin=b"100644 " + oid.encode("ascii") + b"\t" + caller + b"\0")
+        self.git("commit", "-qm", "legacy caller")
+        (self.repo / "app.py").write_bytes(b"changed\n")
+        self.git("add", "app.py")
+        first = self.collect("staged")
+        missing = b"legacy/\xff.py"
+        report = self.collect("staged", "--expect-snapshot", first["snapshot"],
+                              "--index-path-hex", caller.hex().upper(), "--index-path", "./app.py",
+                              "--index-path-hex", missing.hex())
+        self.assertEqual(report["changes"], first["changes"])
+        self.assertEqual(report["missing_index_paths_hex"], [missing.hex()])
+        self.assertTrue(report["warnings"])
+        self.assertEqual(len(report["index_entries"]), 2)
+        legacy = next(e for e in report["index_entries"] if e["path"] is None)
+        self.assertEqual((legacy["path_hex"], legacy["oid"]), (caller.hex(), oid))
+        self.assertEqual(self.git("cat-file", "blob", legacy["oid"]), "original")
+
+    def test_index_path_hex_validation(self):
+        for value in ("", "ff0", "gg", "00", b"../x".hex(), b"/x".hex(), b"x/../y".hex()):
+            with self.subTest(value=value):
+                self.collect("staged", "--index-path-hex", value, error=2)
+        self.collect("repository", "--index-path-hex", "ff", error=2)
+
     def test_index_rename_and_deletion(self):
         self.commit()
         self.git("mv", "app.py", "renamed.py")
@@ -427,6 +455,27 @@ class CollectorTests(unittest.TestCase):
             self.git("add", "--", name)
             with self.subTest(scope=scope, check="add"):
                 self.assertEqual(self.git("show", ":" + name), "LOWER")
+
+    def test_split_index_conversion_never_runs_filters(self):
+        self.commit()
+        self.commit(".gitattributes", "app.py filter=demo=foo\n")
+        self.git("config", "core.splitIndex", "true")
+        self.git("update-index", "--split-index")
+        # 文件与索引的时间戳相同，Git 在转换索引时可能重新比较内容。
+        stamp = (self.repo / "app.py").stat().st_mtime_ns
+        index = self.repo / ".git/index"
+        os.utime(index, ns=(stamp, stamp))
+        marker = self.repo / "marker"
+        self.git("config", "filter.demo=foo.clean", "echo ran >marker && cat")
+        self.git("config", "filter.demo=foo.required", "true")
+        before = index.read_bytes(), index.stat().st_mtime_ns
+        for scope in ("staged", "unstaged", "all"):
+            result = self.collect(scope)
+            self.assertFalse(marker.exists(), scope)
+            self.assertEqual(result["changes"], [])
+            if scope != "staged":
+                self.assertIn({"reason": "filter", "path": "app.py"}, result["unverified"])
+            self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before)
 
     def test_split_index_files_are_untouched(self):
         self.commit()

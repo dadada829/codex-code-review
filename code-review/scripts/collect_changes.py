@@ -16,6 +16,16 @@ import tempfile
 REVISION_SCOPES = ("commit", "branch", "repository")
 
 
+def raw_index_path(value):
+    """按 Git 路径的原始字节匹配，不猜文件名编码，也不访问磁盘。"""
+    if not re.fullmatch(r"(?:[0-9a-fA-F]{2})+", value):
+        raise argparse.ArgumentTypeError("请提供非空、偶数位的十六进制路径")
+    raw = bytes.fromhex(value)
+    if b"\0" in raw or any(part in (b"", b".", b"..") for part in raw.split(b"/")):
+        raise argparse.ArgumentTypeError("需要以 / 分隔的仓库相对文件名，不能包含空段、. 或 ..")
+    return raw
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--repo", default=".", help="待审仓库或其子目录，默认当前目录")
@@ -24,6 +34,8 @@ def parse_args():
     parser.add_argument("--base", help="分支审查的目标分支或提交")
     parser.add_argument("--head", help="待审提交或分支，默认 HEAD")
     parser.add_argument("--index-path", action="append", default=[], help="额外取证的索引路径，相对仓库根目录，可重复")
+    parser.add_argument("--index-path-hex", action="append", type=raw_index_path, default=[],
+                        help="按 path_hex 指定索引中的原始路径字节，可重复")
     parser.add_argument("--expect-snapshot", help="核对本地审查返回的 HEAD 和索引指纹")
     args = parser.parse_args()
     if not args.repo or args.head == "":
@@ -34,8 +46,8 @@ def parse_args():
         parser.error("--base 只用于 branch")
     if args.scope not in REVISION_SCOPES and args.head is not None:
         parser.error("--head 只用于 branch、commit 或 repository")
-    if args.scope in REVISION_SCOPES and (args.index_path or args.expect_snapshot is not None):
-        parser.error("--index-path 和 --expect-snapshot 只用于本地改动")
+    if args.scope in REVISION_SCOPES and (args.index_path or args.index_path_hex or args.expect_snapshot is not None):
+        parser.error("--index-path、--index-path-hex 和 --expect-snapshot 只用于本地改动")
     # 只做词法规范化。调用方可能只存在于索引中，不能跟随磁盘上的链接。
     paths = [Path(name) for name in args.index_path]
     if any(path.anchor or not path.parts or ".." in path.parts for path in paths):
@@ -136,9 +148,9 @@ def snapshot_files(repo, head):
                    "mode": mode, "type": kind, "oid": oid}
 
 
-def worktree_options(repo, index, records):
-    """仅在本次比较中关闭外部过滤器，列出无法由普通 diff 可靠判断的路径。"""
-    keys = run_git(repo, "config", "--null", "--list", "--name-only").stdout.split(b"\0")
+def filter_settings(repo, *context):
+    """从实际执行命令的 Git 环境读取过滤器，兼容按 gitdir 条件载入的配置。"""
+    keys = run_git(repo, *context, "config", "--null", "--list", "--name-only").stdout.split(b"\0")
     drivers = {key[7:].rsplit(b".", 1)[0] for key in keys
                if key.startswith(b"filter.") and key.endswith((b".clean", b".process"))}
     options = {}
@@ -146,7 +158,12 @@ def worktree_options(repo, index, records):
         name = driver.decode("utf-8")
         for setting, value in (("clean", ""), ("process", ""), ("required", "false")):
             options[f"filter.{name}.{setting}"] = value
+    return drivers, options
 
+
+def worktree_options(repo, index, records):
+    """仅在本次比较中关闭外部过滤器，列出无法由普通 diff 可靠判断的路径。"""
+    drivers, options = filter_settings(repo)
     pending = []
     tracked = bytearray()
     for record in records.split(b"\0"):
@@ -189,7 +206,10 @@ def copy_index(repo, directory):
         common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").rstrip("\r\n")
         (directory / "commondir").write_bytes(common.encode("utf-8") + b"\n")
         shutil.copyfile(source.parent / "HEAD", directory / "HEAD")
-        isolated = ("--git-dir=" + directory.as_posix(), "--work-tree=" + repo)
+        # 转换时 Git 可能因时间戳相同而重新读取工作区，使用独立空目录。
+        empty_worktree = directory / "worktree"
+        empty_worktree.mkdir()
+        isolated = ("--git-dir=" + directory.as_posix(), "--work-tree=" + empty_worktree.as_posix())
         try:
             run_git(repo, *isolated, "rev-parse", "--shared-index-path", index=index)
         except subprocess.CalledProcessError as error:
@@ -198,7 +218,8 @@ def copy_index(repo, directory):
                 raise
             name = match[1].decode("ascii")
             shutil.copy2(source.parent / name, directory / name)
-            run_git(repo, *isolated, "update-index", "--no-split-index", index=index)
+            _, options = filter_settings(repo, *isolated)
+            run_git(repo, *isolated, "update-index", "--no-split-index", index=index, config=options)
     return index
 
 
@@ -253,9 +274,10 @@ def intent_paths(repo, index, records):
     return candidates.difference(paths.split(b"\0"))
 
 
-def collect_entries(result, records, extra, intents, warnings):
+def collect_entries(result, records, args, intents, warnings):
     """只输出相关路径的索引对象，保留冲突阶段及原始路径。"""
-    wanted = {path.encode("utf-8") for path in extra}
+    wanted = {path.encode("utf-8") for path in args.index_path}
+    wanted.update(args.index_path_hex)
     missing = wanted.copy()
     for item in result["changes"] + result.get("unverified", []):
         for key in ("path", "old_path"):
@@ -276,8 +298,13 @@ def collect_entries(result, records, extra, intents, warnings):
             entries.append({**path_fields(path), "mode": mode, "oid": oid, "stage": int(stage)})
     result["index_entries"] = entries
     if missing:
-        result["missing_index_paths"] = [path.decode("utf-8") for path in sorted(missing)]
-        warnings.append("部分补查路径未在索引中找到，请核对 missing_index_paths。")
+        names = {path for path in args.index_path if path.encode("utf-8") in missing}
+        raw = missing.intersection(args.index_path_hex)
+        if names:
+            result["missing_index_paths"] = sorted(names)
+        if raw:
+            result["missing_index_paths_hex"] = [path.hex() for path in sorted(raw)]
+        warnings.append("部分补查路径未在索引中找到，请核对 missing_index_paths 或 missing_index_paths_hex。")
 
 
 def local_changes(root, args, result, warnings, directory):
@@ -306,7 +333,7 @@ def local_changes(root, args, result, warnings, directory):
         if pending:
             result["unverified"] = pending
             warnings.append("部分工作区路径受索引标记、过滤器或子模块边界影响。请核对 unverified，不能据此断言无改动。")
-    collect_entries(result, records, args.index_path, intents, warnings)
+    collect_entries(result, records, args, intents, warnings)
     if local_head(root) != head:
         raise ValueError("收集期间 HEAD 已变化，请重新收集审查范围。")
     if scope == "all":

@@ -44,12 +44,10 @@ def staged_sources(case):
     return sources
 
 
-def validate_rubric(gold, *, case_ids=None):
+def validate_rubric(gold):
     require(isinstance(gold, dict) and gold, "标注必须是非空对象")
     cases = {path.name: path for path in (HERE / "cases").iterdir() if path.is_dir()}
-    # 评分器的单元测试可以指定固定题集。命令行的新评测必须覆盖全部样本。
-    expected = cases.keys() if case_ids is None else case_ids
-    mismatch = sorted(expected ^ gold.keys())
+    mismatch = sorted(cases.keys() ^ gold.keys())
     require(not mismatch, "样本目录与标注编号不一致：" + "、".join(mismatch))
     required = load(HERE / "required_files.json")
     require(isinstance(required, dict) and required.keys() <= cases.keys(),
@@ -93,8 +91,8 @@ def validate_rubric(gold, *, case_ids=None):
             require(max(lines) <= lengths[name], f"{where} 的行号超出 {name} 的 {lengths[name]} 行")
 
 
-def template(gold, reviews, *, case_ids=None):
-    validate_rubric(gold, case_ids=case_ids)
+def template(gold, reviews):
+    validate_rubric(gold)
     return review_template(gold, reviews)
 
 
@@ -120,9 +118,16 @@ def ratio(n, d):
     return round(n / d, 4) if d else None
 
 
-def score(gold, reviews, decisions, *, case_ids=None):
-    validate_rubric(gold, case_ids=case_ids)
+def score(gold, reviews, decisions):
+    validate_rubric(gold)
     return calculate(gold, reviews, decisions)
+
+
+def verified_json(path, expected):
+    # 清单按 Git 中的 LF 字节生成，兼容 Windows 检出时的换行转换。
+    data = path.read_bytes().replace(b"\r\n", b"\n")
+    require(hashlib.sha256(data).hexdigest() == expected, f"历史快照 {path.name} 与清单不符")
+    return json.loads(data, object_pairs_hook=unique_keys)
 
 
 def replay(group):
@@ -130,12 +135,15 @@ def replay(group):
     require(group in ("baseline", "skill"), "未知的历史评测组")
     folder = HERE / "results"
     manifest = load(folder / "manifest.json")
-    snapshot = folder / "rubric.v4.0.json"
-    data = snapshot.read_bytes()
-    require(hashlib.sha256(data).hexdigest() == manifest["code-review-evals/rubric.json"],
-            "V4.0 标准答案快照与原始清单不符")
-    gold = json.loads(data, object_pairs_hook=unique_keys)
-    return calculate(gold, load(folder / (group + ".json")), load(folder / (group + ".marks.json")))
+    gold = verified_json(folder / "rubric.v4.0.json", manifest["code-review-evals/rubric.json"])
+    checks = load(folder / "replay.v4.0.sha256.json")
+    reviews, decisions, recorded = (
+        verified_json(folder / name, checks[name])
+        for name in (group + ".json", group + ".marks.json", group + ".score.json")
+    )
+    result = calculate(gold, reviews, decisions)
+    require(result == recorded, f"{group} 复算结果与 V4.0 保存的得分不符")
+    return result
 
 
 def calculate(gold, reviews, decisions):
