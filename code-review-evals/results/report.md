@@ -4,9 +4,9 @@
 
 ## 本轮如何执行
 
-两组分别由未继承出题对话的独立审查代理完成，使用同一宿主默认模型、同一批 Git 仓库和 [同一份任务](../prompt.md)。每组在一个新会话中审查 8 题，各运行一次。基线组按普通方式审查，Skill 组被明确指示使用 V4.0。本轮没有测量 V3.0。仅允许审查代理读取指定输入及本组获准的 Skill 文件，标准答案放在输入目录外。可见范围由任务指令约束，未使用操作系统权限隔离。
+两组分别由未继承出题对话的独立审查代理完成，使用同一宿主默认模型、同一批 Git 仓库和 [同一份任务](https://github.com/dadada829/codex-code-review/blob/b9fee5ee4d9450b9363671bc656f33f6f7576c1d/code-review-evals/prompt.md)。每组在一个新会话中审查 8 题，各运行一次。基线组按普通方式审查，Skill 组被明确指示使用 V4.0。本轮没有测量 V3.0。仅允许审查代理读取指定输入及本组获准的 Skill 文件，标准答案放在输入目录外。可见范围由任务指令约束，未使用操作系统权限隔离。
 
-先确定 [预期根因](../rubric.json) 和 [评分约定](../grading.md)，再发起两次独立审查。审查结束后，由出题助手逐项对照回答标注根因，并用程序统计。没有另请第三方盲评。41 个预先固定的文件在审查前后内容一致，见 [文件清单](manifest.json)。
+先确定 [预期根因](https://github.com/dadada829/codex-code-review/blob/b9fee5ee4d9450b9363671bc656f33f6f7576c1d/code-review-evals/rubric.json) 和 [评分约定](https://github.com/dadada829/codex-code-review/blob/b9fee5ee4d9450b9363671bc656f33f6f7576c1d/code-review-evals/grading.md)，再发起两次独立审查。审查结束后，由出题助手逐项对照回答标注根因，并用程序统计。没有另请第三方盲评。41 个预先固定的文件在审查前后内容一致，见 [文件清单](manifest.json)。
 
 | 统计项 | 不加载此 Skill | 明确使用 V4.0 |
 | --- | ---: | ---: |

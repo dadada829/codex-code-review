@@ -44,9 +44,13 @@ def staged_sources(case):
     return sources
 
 
-def validate_rubric(gold):
+def validate_rubric(gold, *, case_ids=None):
     require(isinstance(gold, dict) and gold, "标注必须是非空对象")
     cases = {path.name: path for path in (HERE / "cases").iterdir() if path.is_dir()}
+    # 默认按当前样本目录校验。只有历史回放显式传入该轮清单中的题号。
+    expected = cases.keys() if case_ids is None else case_ids
+    mismatch = sorted(expected ^ gold.keys())
+    require(not mismatch, "样本目录与标注编号不一致：" + "、".join(mismatch))
     for key, case in gold.items():
         require(nonempty(key), "标注缺少用例编号")
         require(key in cases, key + " 缺少样本目录")
@@ -74,8 +78,8 @@ def validate_rubric(gold):
             require(max(lines) <= lengths[name], f"{where} 的行号超出 {name} 的 {lengths[name]} 行")
 
 
-def template(gold, reviews):
-    validate_rubric(gold)
+def template(gold, reviews, *, case_ids=None):
+    validate_rubric(gold, case_ids=case_ids)
     require(isinstance(reviews, dict) and reviews.keys() == gold.keys(), "审查结果编号与标注不一致")
     labels = {}
     for key, review in reviews.items():
@@ -97,8 +101,8 @@ def ratio(n, d):
     return round(n / d, 4) if d else None
 
 
-def score(gold, reviews, decisions):
-    expected = template(gold, reviews)
+def score(gold, reviews, decisions, *, case_ids=None):
+    expected = template(gold, reviews, case_ids=case_ids)
     require(isinstance(decisions, dict) and decisions.get("source") == expected["source"],
             "原回答或标准答案发生变化，请重新生成裁决表")
     labels = decisions.get("labels")

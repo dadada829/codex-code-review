@@ -20,6 +20,7 @@ class CollectorTests(unittest.TestCase):
         self.repo = self.home / "测试 repo"
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                        GIT_CEILING_DIRECTORIES=str(self.home.parent.resolve()),
                         GIT_AUTHOR_NAME="Fixture", GIT_COMMITTER_NAME="Fixture",
                         GIT_AUTHOR_EMAIL="test@example.invalid", GIT_COMMITTER_EMAIL="test@example.invalid")
         self.git("init", "-q", "-b", "main", str(self.repo), cwd=self.home)
@@ -304,6 +305,70 @@ class CollectorTests(unittest.TestCase):
         staged = next(cmd for cmd in commands if "--cached" in cmd.split())
         self.assertIn("+changed", self.git(*staged.split()))
         self.assertFalse((self.repo / "marker").exists())
+
+    def test_worktree_review_preserves_index_and_next_add(self):
+        self.commit(".gitattributes", "*.py filter=uppercase\n")
+        for name in ("control.py", "all.py", "unstaged.py"):
+            self.commit(name, "lower\n")
+        self.git("config", "filter.uppercase.clean", "tr a-z A-Z")
+        index = self.repo / ".git/index"
+        for scope in ("control", "all", "unstaged"):
+            name = scope + ".py"
+            os.utime(self.repo / name, (1000000000, 1000000000))
+            if scope != "control":
+                before = index.read_bytes(), index.stat().st_mtime_ns
+                report = self.collect(scope)
+                self.assertIn({"reason": "filter", "path": name}, report["unverified"])
+                with self.subTest(scope=scope, check="index"):
+                    self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before)
+            self.git("add", "--", name)
+            with self.subTest(scope=scope, check="add"):
+                self.assertEqual(self.git("show", ":" + name), "LOWER")
+
+    def test_split_index_files_are_untouched(self):
+        self.commit()
+        self.git("config", "core.splitIndex", "true")
+        self.git("update-index", "--split-index")
+        (self.repo / "app.py").write_bytes(b"modified\n")
+        (self.repo / "new.py").write_bytes(b"new\n")
+        gitdir = self.repo / ".git"
+        for shared in gitdir.glob("sharedindex.*"):
+            os.utime(shared, (1000000000, 1000000000))
+
+        def snapshot():
+            return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in gitdir.glob("*index*")}
+
+        original = snapshot()
+        self.assertTrue(any(name.startswith("sharedindex.") for name in original))
+        self.assertEqual(self.collect("staged")["changes"], [])
+        changes = self.collect("all")["changes"]
+        self.assertEqual([(c["layer"], c["path"]) for c in changes],
+                         [("unstaged", "app.py"), ("untracked", "new.py")])
+        self.assertEqual(snapshot(), original)
+
+    def test_linked_worktree_index(self):
+        self.commit()
+        linked = self.home / "linked"
+        self.git("worktree", "add", "-q", "--detach", str(linked))
+        (linked / "app.py").write_bytes(b"staged in linked worktree\n")
+        self.git("add", "app.py", cwd=linked)
+        os.utime(linked / "app.py", (1000000000, 1000000000))
+        index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index", cwd=linked))
+        before = index.read_bytes()
+        result = self.collect("all", repo=linked)
+        self.assertEqual(result["changes"], [{"layer": "staged", "status": "M", "path": "app.py"}])
+        self.assertEqual(index.read_bytes(), before)
+
+    def test_temp_directory_inside_repository(self):
+        self.commit()
+        temp_env = {"TEMP": str(self.repo), "TMP": str(self.repo), "TMPDIR": str(self.repo)}
+        self.assertEqual(self.collect("all", **temp_env)["changes"], [])
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "unittest", "test_collect_changes.CollectorTests.test_invalid_selection"],
+            cwd=Path(__file__).resolve().parent, capture_output=True,
+            env={**self.env, **temp_env},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
 
     def test_invalid_selection(self):
         self.commit()

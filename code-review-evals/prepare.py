@@ -20,11 +20,9 @@ def git(repo, *args):
 
 
 def prepare(out):
-    ids = sorted(p.name for p in (HERE / "cases").iterdir() if p.is_dir())
     gold = load(HERE / "rubric.json")
     validate_rubric(gold)
-    if not ids or set(ids) != set(gold):
-        raise ValueError("样本目录与标注编号不一致")
+    ids = sorted(gold)
     out.mkdir(parents=True, exist_ok=False)
     shutil.copyfile(HERE / "prompt.md", out / "prompt.md")
     for key in ids:

@@ -1,5 +1,6 @@
 """从本目录运行 python -B -m unittest -v。只执行随包提供的合成用例。"""
 from datetime import date
+from functools import partial
 import json
 from pathlib import Path
 import runpy
@@ -64,23 +65,53 @@ class SampleBehavior(unittest.TestCase):
             self.assertEqual(snapshot([("A", "1"), ("B", "2"), ("A", "3")]), {"A": "3", "B": "2"})
 
 
+class DatasetIntegrity(unittest.TestCase):
+    def test_case_missing_from_both_rubric_and_answers(self):
+        gold = load(ROOT / "rubric.json")
+        raw = load(ROOT / "results/skill.json")
+        del gold["C05"], raw["C05"]
+        with self.assertRaisesRegex(ValueError, "C05"):
+            template(gold, raw)
+        with self.assertRaisesRegex(ValueError, "C05"):
+            score(gold, raw, {})
+
+    def test_extra_rubric_case_is_rejected(self):
+        gold = load(ROOT / "rubric.json")
+        gold["nonexistent-case"] = {"bugs": []}
+        with self.assertRaisesRegex(ValueError, "nonexistent-case"):
+            template(gold, {})
+
+    def test_report_links_to_frozen_inputs(self):
+        report = (ROOT / "results/report.md").read_text("utf-8")
+        manifest = load(ROOT / "results/manifest.json")
+        revision = "b9fee5ee4d9450b9363671bc656f33f6f7576c1d"
+        for name in ("prompt.md", "grading.md", "rubric.json"):
+            path = "code-review-evals/" + name
+            self.assertIn(path, manifest)
+            self.assertIn(f"](https://github.com/dadada829/codex-code-review/blob/{revision}/{path})", report)
+            self.assertNotIn(f"](../{name})", report)
+
+
 class Scoring(unittest.TestCase):
     def setUp(self):
         self.raw = load(ROOT / "results/skill.json")
-        # 旧结果只回放当轮的题号。给新题评分时，score.py 仍要求完整的当前题集。
+        manifest = load(ROOT / "results/manifest.json")
+        ids = {path.split("/")[2] for path in manifest if path.startswith("code-review-evals/cases/")}
+        self.template = partial(template, case_ids=ids)
+        self.score = partial(score, case_ids=ids)
         current = load(ROOT / "rubric.json")
-        self.gold = {key: current[key] for key in self.raw}
+        self.gold = {key: current[key] for key in sorted(ids)}
         self.marks = load(ROOT / "results/skill.marks.json")
 
     def recalculate(self):
-        draft = template(self.gold, self.raw)
+        draft = self.template(self.gold, self.raw)
         draft["labels"] = self.marks["labels"]
-        return score(self.gold, self.raw, draft)
+        return self.score(self.gold, self.raw, draft)
 
     def test_recorded_runs(self):
         for group in ("baseline", "skill"):
             folder = ROOT / "results"
-            result = score(self.gold, load(folder / (group + ".json")), load(folder / (group + ".marks.json")))
+            result = self.score(self.gold, load(folder / (group + ".json")), load(folder / (group + ".marks.json")))
             self.assertEqual(result, load(folder / (group + ".score.json")))
 
     def test_duplicate_is_not_another_hit(self):
@@ -115,12 +146,12 @@ class Scoring(unittest.TestCase):
             with self.subTest(field=field, value=value):
                 bugs[0] = {**original, field: value}
                 with self.assertRaisesRegex(ValueError, "C03"):
-                    template(self.gold, self.raw)
+                    self.template(self.gold, self.raw)
                 with self.assertRaisesRegex(ValueError, "C03"):
-                    score(self.gold, self.raw, self.marks)
+                    self.score(self.gold, self.raw, self.marks)
         bugs[:] = [original, original]
         with self.assertRaisesRegex(ValueError, "C03"):
-            template(self.gold, self.raw)
+            self.template(self.gold, self.raw)
 
     def test_rubric_locations_match_staged_files(self):
         bug = self.gold["C03"]["bugs"][0]
@@ -129,11 +160,11 @@ class Scoring(unittest.TestCase):
             with self.subTest(file=file, lines=lines):
                 bug.update(file=file, lines=lines)
                 with self.assertRaisesRegex(ValueError, "C03"):
-                    template(self.gold, self.raw)
+                    self.template(self.gold, self.raw)
                 with self.assertRaisesRegex(ValueError, "C03"):
-                    score(self.gold, self.raw, self.marks)
+                    self.score(self.gold, self.raw, self.marks)
         bug.update(file="client.py", lines=[5])
-        template(self.gold, self.raw)
+        self.template(self.gold, self.raw)
 
     def test_failed_example_in_prompt(self):
         prompt = (ROOT / "prompt.md").read_text("utf-8")
@@ -148,7 +179,7 @@ class Scoring(unittest.TestCase):
         self.assertEqual(result["cases"]["C03"]["unassessed"], ["iterator"])
         example["findings"] = self.raw["C01"]["findings"]
         with self.assertRaisesRegex(ValueError, "C03"):
-            template(self.gold, self.raw)
+            self.template(self.gold, self.raw)
 
     def test_missing_case(self):
         del self.raw["C08"]
@@ -157,12 +188,12 @@ class Scoring(unittest.TestCase):
 
     def test_pending_mark(self):
         with self.assertRaises(ValueError):
-            score(self.gold, self.raw, template(self.gold, self.raw))
+            self.score(self.gold, self.raw, self.template(self.gold, self.raw))
 
     def test_changed_answer(self):
         self.raw["C01"]["findings"][0]["line"] = 1
         with self.assertRaises(ValueError):
-            score(self.gold, self.raw, self.marks)
+            self.score(self.gold, self.raw, self.marks)
 
     def test_no_findings(self):
         for key in self.raw:

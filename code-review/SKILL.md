@@ -2,7 +2,7 @@
 name: code-review
 description: 用户要求审查整个仓库、检查本地改动、Review 提交、分支或 PR 时使用。全仓库审查覆盖现有缺陷，变更审查聚焦新引入或扩大的问题。单纯解释代码或实现功能时跳过。
 metadata:
-  version: "4.3"
+  version: "4.4"
 ---
 
 # 代码审查
@@ -37,6 +37,8 @@ python "SKILL_DIR/scripts/collect_changes.py" --repo "REPO" --scope staged
 ### 检查结果并读取差异
 
 先检查退出码。成功时解析标准输出中的 JSON。`repo` 是仓库根目录，`changes` 中每条记录包含版本层次 `layer`、Git 状态 `status` 和相对路径 `path`，重命名还包含 `old_path`。按用户指定路径过滤，重命名要考虑新旧路径。快照清单为空时说明该版本没有已跟踪文件。
+
+收集器在临时索引副本上比较工作区，退出时自动清理。若隔离失败，保留错误信息，不要用真实索引重试工作区比较。
 
 先核对 `warnings` 和 `unverified`。只有变更清单为空且请求范围内没有未核实项时，才能报告没有变更。对 `all` 和 `unstaged` 按 `reason` 处理工作区路径。
 

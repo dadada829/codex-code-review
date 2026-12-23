@@ -5,8 +5,10 @@ from functools import lru_cache
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 
 
 REVISION_SCOPES = ("commit", "branch", "repository")
@@ -40,13 +42,16 @@ def git_environment():
     return {key: value for key, value in os.environ.items() if key not in names}
 
 
-def run_git(repo, *args, data=b""):
+def run_git(repo, *args, data=b"", index=None):
     """保留路径中的空白和 NUL 分隔符。提交说明可能使用非 UTF-8 编码。"""
+    env = {**git_environment(), "LC_ALL": "C"}
+    if index is not None:
+        env["GIT_INDEX_FILE"] = str(index)
+        args = ("-c", "core.splitIndex=false", "-c", "core.hooksPath=" + os.devnull, *args)
     return subprocess.run(
         ["git", "--no-optional-locks", "--no-replace-objects", "--no-lazy-fetch",
          "-c", "core.fsmonitor=false", "-C", str(repo), *args],
-        input=data, capture_output=True, check=True,
-        env={**git_environment(), "LC_ALL": "C"},
+        input=data, capture_output=True, check=True, env=env,
     )
 
 
@@ -114,7 +119,7 @@ def snapshot_files(repo, head):
                    "mode": mode, "type": kind, "oid": oid}
 
 
-def worktree_options(repo):
+def worktree_options(repo, index):
     """仅在本次比较中关闭外部过滤器，列出无法由普通 diff 可靠判断的路径。"""
     keys = run_git(repo, "config", "--null", "--list", "--name-only").stdout.split(b"\0")
     drivers = {key[7:].rsplit(b".", 1)[0] for key in keys
@@ -127,7 +132,7 @@ def worktree_options(repo):
 
     pending = []
     tracked = bytearray()
-    records = run_git(repo, "ls-files", "-v", "--stage", "-z").stdout
+    records = run_git(repo, "ls-files", "-v", "--stage", "-z", index=index).stdout
     for record in records.split(b"\0"):
         if not record:
             continue
@@ -144,7 +149,7 @@ def worktree_options(repo):
         elif drivers:
             tracked.extend(path + b"\0")
     if tracked:
-        attrs = run_git(repo, "check-attr", "-z", "--stdin", "filter", data=bytes(tracked)).stdout
+        attrs = run_git(repo, "check-attr", "-z", "--stdin", "filter", data=bytes(tracked), index=index).stdout
         fields = iter(attrs.split(b"\0"))
         for path, _, driver in zip(fields, fields, fields):
             if driver in drivers:
@@ -152,12 +157,36 @@ def worktree_options(repo):
     return options, pending
 
 
-def changed_files(repo, layer, *command):
+def copy_index(repo, directory):
+    """让 Git 只刷新临时索引，避免把禁用过滤器后的比较结果写回用户索引。"""
+    source = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-path", "index").rstrip("\r\n"))
+    index = directory / "index"
+    try:
+        source.stat()
+    except FileNotFoundError:
+        return index  # 首次暂存前，Git 用不存在的索引路径表示空索引。
+    shutil.copy2(source, index)
+
+    # Git 读取分离索引时会更新共享文件时间戳。让 Git 在临时目录内合并副本。
+    shared = list(source.parent.glob("sharedindex.*"))
+    if shared:
+        for path in shared:
+            if not path.name.endswith(".lock"):
+                shutil.copy2(path, directory / path.name)
+        common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").rstrip("\r\n")
+        (directory / "commondir").write_bytes(common.encode("utf-8") + b"\n")
+        shutil.copyfile(source.parent / "HEAD", directory / "HEAD")
+        run_git(repo, "--git-dir=" + directory.as_posix(), "--work-tree=" + repo,
+                "update-index", "--no-split-index", index=index)
+    return index
+
+
+def changed_files(repo, layer, *command, index=None):
     """解析 --name-status -z。重命名记录比普通记录多一个旧路径。"""
     # 只比较子模块指针，避免递归检查子模块工作区时调用其本地过滤器。
     submodules = "dirty" if layer == "unstaged" else "none"
     data = run_git(repo, *command, "--no-ext-diff", "--no-textconv", "--ignore-submodules=" + submodules,
-                   "--name-status", "-z", "-M", "--").stdout
+                   "--name-status", "-z", "-M", "--", index=index).stdout
     fields = iter(data.split(b"\0"))
     changes = []
     for status in fields:
@@ -172,6 +201,31 @@ def changed_files(repo, layer, *command):
     return changes
 
 
+def local_changes(root, scope, result, warnings, directory):
+    index = copy_index(root, directory)
+    changes = result["changes"]
+    # 分开保留两层。即使工作区撤销了暂存的改动，也能看到它。
+    if scope in ("all", "staged"):
+        changes.extend(changed_files(root, "staged", "diff", "--cached", index=index))
+    if scope in ("all", "unstaged"):
+        options, pending = worktree_options(root, index)
+        changes.extend(changed_files(root, "unstaged", *options, "-c", "diff.autoRefreshIndex=true",
+                                     "diff", index=index))
+        if pending:
+            result["unverified"] = pending
+            warnings.append("部分工作区路径受索引标记、过滤器或子模块边界影响。请核对 unverified，不能据此断言无改动。")
+    if scope == "all":
+        paths = run_git(root, "ls-files", "--others", "--exclude-standard", "-z", index=index).stdout
+        # 用户可能将系统临时目录设在仓库内，排除本次收集器自己的副本。
+        try:
+            prefix = directory.relative_to(Path(root).resolve()).as_posix().encode("utf-8") + b"/"
+        except ValueError:
+            prefix = None
+        for path in paths.split(b"\0"):
+            if path and not (prefix and path.startswith(prefix)):
+                changes.append({"layer": "untracked", "status": "?", **path_fields(path)})
+
+
 def collect(args):
     requested = Path(args.repo).resolve(strict=True)
     root = git(requested, "rev-parse", "--show-toplevel").rstrip("\r\n")
@@ -182,22 +236,10 @@ def collect(args):
     changes = result["changes"]
     warnings = []
 
-    # 分开保留两层。即使工作区撤销了暂存的改动，也能看到它。
-    if args.scope in ("all", "staged"):
-        changes.extend(changed_files(root, "staged", "diff", "--cached"))
-    if args.scope in ("all", "unstaged"):
-        options, pending = worktree_options(root)
-        changes.extend(changed_files(root, "unstaged", *options, "diff"))
-        if pending:
-            result["unverified"] = pending
-            warnings.append("部分工作区路径受索引标记、过滤器或子模块边界影响。请核对 unverified，不能据此断言无改动。")
-    if args.scope == "all":
-        paths = run_git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout
-        for path in paths.split(b"\0"):
-            if path:
-                changes.append({"layer": "untracked", "status": "?", **path_fields(path)})
-
-    if args.scope in REVISION_SCOPES:
+    if args.scope not in REVISION_SCOPES:
+        with tempfile.TemporaryDirectory() as directory:
+            local_changes(root, args.scope, result, warnings, Path(directory).resolve())
+    else:
         head = resolve_commit(root, args.head or "HEAD")
         result["head"] = head
         if args.scope == "repository":

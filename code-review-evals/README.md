@@ -37,11 +37,13 @@ python score.py results/baseline.json --marks results/baseline.marks.json
 python score.py results/skill.json --marks results/skill.marks.json
 ```
 
-前 8 项测试实际执行随包的教学代码，检查预设的行为差异。其余测试检查评分器和本轮记录。测试全部通过表示评测材料能工作，模型表现要看两份分数。
+其中 8 项测试实际执行随包的教学代码，检查预设的行为差异。其余测试检查评分器和本轮记录。测试全部通过表示评测材料能工作，模型表现要看两份分数。
 
 ## 重新发起一次审查
 
-V4.3 在生成仓库、创建裁决表和评分前都会校验标注。每个根因需要用例内唯一的非空 `id`（保留“待裁定”）、非空的 `file` 和 `reason`、正整数行号组成的非空 `lines` 数组和 P0 至 P3 的 `level`。文件名使用生成仓库中的 `app.py`、`README.md` 或实际存在的 `client.py`。每个行号都必须落在对应文件内，`app.py` 按 `staged.py` 计算行数，工作区的 `worktree.py` 不参与定位。未完成的审查按 [prompt.md](prompt.md) 中的示例填写 `failed`、空的 `findings` 和失败原因。复现 V4.0 原始输入时请使用[当时的评测目录](https://github.com/dadada829/codex-code-review/tree/b9fee5ee4d9450b9363671bc656f33f6f7576c1d/code-review-evals)。
+V4.4 在生成仓库、创建裁决表和评分前，都会检查 `cases/` 中的目录名与 `rubric.json` 中的编号是否完全一致。即使原回答和标注同时漏掉同一题，评分也会停止并给出缺失的编号。
+
+每个根因需要用例内唯一的非空 `id`（保留“待裁定”）、非空的 `file` 和 `reason`、正整数行号组成的非空 `lines` 数组和 P0 至 P3 的 `level`。文件名使用生成仓库中的 `app.py`、`README.md` 或实际存在的 `client.py`。每个行号都必须落在对应文件内，`app.py` 按 `staged.py` 计算行数，工作区的 `worktree.py` 不参与定位。未完成的审查按 [prompt.md](prompt.md) 中的示例填写 `failed`、空的 `findings` 和失败原因。复现 V4.0 原始输入时请使用[当时的评测目录](https://github.com/dadada829/codex-code-review/tree/b9fee5ee4d9450b9363671bc656f33f6f7576c1d/code-review-evals)。
 
 1. 执行下面的命令。输出目录必须尚不存在。脚本只在新目录中为每题创建一个本地仓库，提交合成基线并暂存待审版本。不会向远端推送。给审查者提供这些仓库与提示词，保留原始案例、答案和评分文件在审查范围外。
 
@@ -71,5 +73,5 @@ python score.py run01.json --marks run01.marks.json
 1. 先在 `contract.md` 写可观察的业务规则。给出合法输入和期望结果，不泄露具体错误。
 2. 写 `before.py` 和 `staged.py`，尽可能只改变一项行为。有调用方时可放在 `client.py`。只有检查暂存区隔离时才需要 `worktree.py`。
 3. 给每个独立根因写一个最小反例和一条可推翻它的证据。在 `rubric.json` 加入 C09。没有新增缺陷时填写空的 `bugs` 数组，并写清理由。为新样本增加一条预期行为测试。
-4. 更新题号和评分约定，先冻结答案，再让两个新会话审查 C01 到 C09。历史回放仍只验证原来 8 题。新一轮评分会要求 9 题全都在场。
+4. 更新题号和评分约定，先冻结答案，再让两个新会话审查 C01 到 C09。历史回放测试 `test_recorded_runs` 使用 [V4.0 输入清单](results/manifest.json) 中的 8 个题号。命令行评分要求 9 题全都在场。扩题后若要用命令行复算旧结果，请在原始评测副本中运行。
 5. 想测真实改进时，优先补充有历史修复证据的真实项目改动。按项目或同一根因分组留出独立样本。已经用来改写 Skill 的题目留作回归，单独统计。
