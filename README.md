@@ -1,21 +1,33 @@
 # Codex Code Review V4.2
 
-一个用中文编写的 Codex 代码审查 Skill，附带可复跑的对照评测。可以检查整个仓库的已提交快照，也可以只审查本地改动、指定提交或分支差异。报告会区分已确认缺陷和待验证的疑点。
+用中文向 Codex 发起代码审查。它会按你指定的 Git 版本读取代码，追踪调用方和测试，按影响列出**触发条件、代码位置、实际后果和修复建议**。仅要求审查时保持只读，不改文件、不暂存，也不在远端发表评论。
 
-[查看 Skill](code-review/SKILL.md) · [阅读评测教程](code-review-evals/README.md) · [查看 V4.0 对照结果](code-review-evals/results/report.md)
+[快速开始](#快速开始) · [选择审查范围](#选择审查范围) · [V4.2 更新](#v42-更新) · [测试与评测](#测试与评测) · [MIT 许可证](LICENSE)
+
+## 审查结果示例
+
+下面的例子来自 [C07 重试配置用例](code-review-evals/cases/C07/)。业务约定允许租户把重试次数设为 `0`。一次简化把原来的显式判断改成了 `return settings.get("retries") or 3`。
+
+> **[P2] 租户禁用重试后，任务仍会重试 3 次 — [app.py:2](code-review-evals/cases/C07/staged.py#L2)**
+>
+> 当配置为 `{"retries": 0}` 时，`or 3` 会把合法的 `0` 替换成默认值 `3`。建议仅在配置缺失或值为 `None` 时使用默认值，并补一条显式传入 `0`、预期返回 `0` 的测试。
+
+报告将已确认缺陷和待验证的疑点分开，结尾说明实际检查了哪些内容、还有哪些路径无法核实。需要发给团队时，可以要求 Codex 按[报告模板](code-review/assets/report-template.md)输出。
 
 ## 快速开始
 
-先克隆仓库。收集脚本需要 Python 3.7+ 和支持 `--no-lazy-fetch` 的 Git。可用 `git --no-lazy-fetch --version` 检查。评测工具建议使用 Python 3.9 或更高版本。Python 脚本只依赖标准库。
+需要 Codex、Python 3.7+ 和支持 `--no-lazy-fetch` 的 Git。收集脚本只使用 Python 标准库。如果系统使用 `python3`，请将下文的 `python` 换成 `python3`。
 
 ```sh
+python --version
+git --no-lazy-fetch --version
 git clone https://github.com/dadada829/codex-code-review.git
 cd codex-code-review
 ```
 
-只需将 [code-review](code-review/) 整个目录复制到个人技能目录或目标项目的 `.agents/skills/` 下。安装后应能找到 `.agents/skills/code-review/SKILL.md`。评测材料留在仓库中即可。
+只需安装 [code-review/](code-review/) 目录。下面的命令安装到个人技能目录。若只想让某个项目使用它，把整个目录复制到目标项目的 `.agents/skills/` 下即可。
 
-在 Windows PowerShell 中，可以从仓库根目录执行以下命令。若已有同名 Skill，命令会停止，以免覆盖本地修改。
+**Windows PowerShell**
 
 ```powershell
 $skills = Join-Path $HOME '.agents/skills'
@@ -25,76 +37,101 @@ New-Item -ItemType Directory -Path $skills -Force | Out-Null
 Copy-Item -LiteralPath './code-review' -Destination $target -Recurse
 ```
 
-在要审查的项目中打开 Codex，任选一条请求试用。
-
-```text
-$code-review 审查整个仓库，按模块检查已有问题，说明尚未覆盖的路径。
-$code-review 只审查暂存区，指出会影响用户的回归。
-$code-review 审查当前分支相对 main 的改动，重点看返回值变化对调用方的影响。
-$code-review 审查最近一次提交，给出触发条件、文件行号和最小修复建议。
-```
-
-仅要求审查时，Skill 默认保持只读。收集脚本返回范围和文件清单，Codex 随后读取对应版本并核对业务约定。
-
-## 如何选择审查范围
-
-**全仓库审查**使用 `repository`，默认读取 HEAD 的完整提交树，即使工作区没有改动也能检查已有缺陷。使用 `--head` 可以指定另一个版本。快照不包含未提交的改动。若需同时检查本地状态，可在请求中明确说明。
-
-**变更审查**只报告此次改动引入或扩大的问题。`all` 表示全部本地改动。
-
-假设你暂存了一处错误，随后在编辑器里把它修好了，但还没有再次暂存。此时工作区的最终内容可能和 HEAD 完全相同，下一次提交却仍会带上错误。脚本把暂存和未暂存的改动分别列出，便于审查即将提交的版本。
-
-从本仓库根目录运行下面的命令可以单独查看收集结果。将路径替换为待审仓库的实际位置。
+**macOS / Linux**
 
 ```sh
-python code-review/scripts/collect_changes.py --repo "/path/to/repo" --scope staged
+skills="$HOME/.agents/skills"
+if [ -e "$skills/code-review" ]; then
+  echo "已存在 $skills/code-review，请先核对版本。"
+else
+  mkdir -p "$skills" && cp -R ./code-review "$skills/"
+fi
 ```
 
-| 审查范围 | 参数 |
+**已有旧版**时，先找到当前使用的 `code-review/SKILL.md`，查看开头的 `metadata.version`。如果旧版位于 `~/.codex/skills/code-review/`，请在原位置更新，避免重复安装。先备份本地修改，再用新版 `code-review/` 目录替换旧版。V4.2 的版本字段为 `version: "4.2"`。
+
+在待审项目中新开 Codex 会话，输入一条请求即可开始。
+
+```text
+$code-review 审查整个仓库，按模块列出已确认的缺陷和未覆盖的路径。
+```
+
+## 选择审查范围
+
+**全仓审查**默认读取 HEAD 的完整已提交快照，工作区干净时也能检查已有缺陷。**变更审查**聚焦本次改动引入或扩大的问题。想同时覆盖两者，可以说“审查整个仓库和全部本地改动，分开报告结果”。
+
+| 在 Codex 中输入 | 实际检查范围 | 收集脚本参数 |
+| --- | --- | --- |
+| `$code-review 审查整个仓库` | HEAD 的完整提交树，可加 `--head REV` 指定其他版本 | `--scope repository` |
+| `$code-review 检查所有本地改动` | 暂存、未暂存和未被忽略的未跟踪文件 | `--scope all` |
+| `$code-review 只审查暂存区` | 即将提交的内容，支持首次提交前的新增文件 | `--scope staged` |
+| `$code-review 只看未暂存的已跟踪文件` | 暂存区与工作区的差异 | `--scope unstaged` |
+| `$code-review 审查最近一次提交` | 与第一父提交比较，根提交按新增内容检查 | `--scope commit --head HEAD` |
+| `$code-review 审查当前分支相对 main 的改动` | 从共同祖先到当前提交，不含本地未提交改动 | `--scope branch --base main --head HEAD` |
+
+**提交前为什么要单独审查暂存区？** 如果把错误代码加入暂存区后，只在编辑器里修好了它，下一次提交仍然会带上错误。`staged` 能看到将要提交的版本，`all` 会分别检查两层。可以对照 [C01](code-review-evals/cases/C01/) 和 [C02](code-review-evals/cases/C02/) 看这两种情况。
+
+想单独查看脚本收集的文件清单，可以从本仓库根目录运行下面的命令。`.` 代表当前仓库，也可以换成其他本地仓库的路径。脚本输出 JSON 清单，后续由 Codex 读取对应版本的代码并判断是否存在缺陷。
+
+```sh
+python code-review/scripts/collect_changes.py --repo . --scope repository
+```
+
+分支和标签同名时，用 `refs/heads/release`、`refs/tags/release` 等完整引用或提交 ID 指定版本。浅克隆缺少父提交时，单提交审查会报错，不能据此判断没有变更。
+
+## V4.2 更新
+
+[本次升级](https://github.com/dadada829/codex-code-review/commit/665cfc8d3962a3758594097adcd7c7f09aad0883) 修复了 6 个问题，新增 6 项回归测试。
+
+| 场景 | V4.2 的处理方式 |
 | --- | --- |
-| 完整已提交快照 | `--scope repository` 或 `--scope repository --head REV` |
-| 暂存、未暂存及未跟踪文件 | `--scope all` |
-| 仅暂存区 | `--scope staged` |
-| 仅未暂存的已跟踪改动 | `--scope unstaged` |
-| 指定提交 | `--scope commit --head HEAD` |
-| 当前分支相对目标分支 | `--scope branch --base main --head HEAD` |
+| 子模块配置了 `ignore = all` | 仍列出子模块指针变更，区分指针更新和子模块内部的未提交改动 |
+| 本地存在 `git replace` 记录 | 读取指定提交的原始文件树和父提交 |
+| 部分克隆缺少必要对象 | 禁止按需下载，读取失败时说明覆盖缺口 |
+| 文件名无法按 UTF-8 解码 | 保留正常文件和异常路径的原始字节，返回 `warnings` |
+| 评测标准答案填写错误 | 生成样本仓库、创建裁决表和评分前，校验根因 ID、文件、依据、行号和级别 |
+| 某个用例未完成审查 | [提示词](code-review-evals/prompt.md)和[评分器](code-review-evals/score.py)统一要求 `status` 为 `failed`、`findings` 为空数组，并在 `note` 中说明原因 |
 
-收集器会隔离来自其他仓库的 Git 环境变量。分支和标签同名时，使用 `refs/heads/release` 或 `refs/tags/release` 等完整名称指定目标。浅克隆缺少所需父提交时，单提交审查会报错。
+直接使用 JSON 清单时，请检查 `warnings`。无法解码的 `path` 或 `old_path` 为 `null`，原始字节以十六进制保存在 `path_hex` 或 `old_path_hex` 中。报告中应列出仍未核实的路径。
 
-V4.2 按原始 Git 对象读取指定版本，忽略本地 `git replace` 替换记录。差异清单会列出被忽略配置隐藏的子模块指针变更。部分克隆缺少必要对象时，收集器禁止按需下载并报告读取失败。
+## 测试与评测
 
-遇到非 UTF-8 文件名时，清单保留其他文件并返回 `warnings`。无法解码的 `path` 或 `old_path` 为 null，原始字节以十六进制保存在 `path_hex` 或 `old_path_hex`。调用方应检查这些字段并说明尚未核实的路径。
+### 运行 V4.2 的 33 项自动化测试
 
-## 阅读源码
-
-| 文件 | 可以从这里了解 |
-| --- | --- |
-| [SKILL.md](code-review/SKILL.md) | 什么时候运行脚本、怎么选择专项、怎样核对证据 |
-| [references/](code-review/references/) | 正确性、隐私、性能、可维护性、架构、测试与缺陷分级 |
-| [collect_changes.py](code-review/scripts/collect_changes.py) | 用 Git 获取变更，向 Codex 返回 JSON |
-| [报告模板](code-review/assets/report-template.md) | 如何组织已确认缺陷、待验证项和覆盖范围 |
-| [评测用例](code-review-evals/cases/) | 如何构造真实 Git 差异，检查漏报与误报 |
-
-## 验证 Skill 本体
-
-在仓库根目录运行以下命令。[本体测试](tests/) 使用临时 Git 仓库调用实际脚本，覆盖六种范围、引用歧义、浅克隆、环境隔离和入口资源。测试要求 Python 3.9+ 和支持 `git init -b` 的 Git。
+在仓库根目录执行，需要 Python 3.9+ 和支持 `--no-lazy-fetch`、`git init -b` 的 Git。
 
 ```sh
 python -B -m unittest discover -s tests -v
+python -B -m unittest discover -s code-review-evals -v
 ```
 
-## 复跑 V4.0 评测
+| 测试集 | 数量 | 检查内容 |
+| --- | ---: | --- |
+| [Skill 本体](tests/) | 15 | 在临时 Git 仓库中验证六种审查范围和 Git 边界情况，检查入口与资源链接 |
+| [评测工具](code-review-evals/test_eval.py) | 18 | 验证 8 个教学用例的行为、标注校验、失败处理和评分回放 |
 
-以下命令从仓库根目录进入评测目录，运行评测测试并复算两组已保存的回答。复算无需调用模型。
+### 复算 V4.0 的历史对照结果
+
+上述自动化测试验证脚本和评测材料的行为。**V4.2 尚未重新开展模型对照评测。** 在 [V4.0 的一次对照](code-review-evals/results/report.md)中，普通审查组和 Skill 组均检出了 8 个合成 Python 仓库中的全部 5 个预设缺陷，均无误报。这批样本尚未显示 Skill 提高了检出率。
+
+以下命令从仓库根目录运行，复算已保存的回答，无需调用模型。
 
 ```sh
 cd code-review-evals
-python -B -m unittest -v
 python score.py results/baseline.json --marks results/baseline.marks.json
 python score.py results/skill.json --marks results/skill.marks.json
 ```
 
-V4.0 的一次对照中，两组都检出了 8 个合成 Python 用例中的全部 5 个预设缺陷，均无误报。这批样本尚未显示 Skill 提高了检出率。这组数据保留了 V4.0 的[历史输入清单](code-review-evals/results/manifest.json)，对应[当时的版本](https://github.com/dadada829/codex-code-review/tree/b9fee5ee4d9450b9363671bc656f33f6f7576c1d)。要为 V4.2 发起新一轮模型审查或添加自己的用例，请参阅[评测教程](code-review-evals/README.md)。
+复现当时的输入可查阅[历史文件清单](code-review-evals/results/manifest.json)和[V4.0 源码](https://github.com/dadada829/codex-code-review/tree/b9fee5ee4d9450b9363671bc656f33f6f7576c1d)。要为新版本发起对照评测或自己添加用例，请参阅[评测教程](code-review-evals/README.md)。
+
+## 阅读源码
+
+想自己写一个类似的 Skill，可以沿着一次审查的执行顺序阅读。
+
+1. [SKILL.md](code-review/SKILL.md) 定义触发条件，选择范围并调用脚本。
+2. [collect_changes.py](code-review/scripts/collect_changes.py) 确定 Git 版本，返回分层文件清单。
+3. [references/](code-review/references/) 提供正确性、安全与隐私、性能、可维护性、架构和测试六类专项规范。Codex 按代码行为选择需要读取的文件，确认缺陷后再按[分级规则](code-review/references/severity.md)判断影响。
+4. [评测用例](code-review-evals/cases/)和[评分约定](code-review-evals/grading.md)展示如何用业务规则、改动前后的代码和独立标注检查漏报与误报。
 
 ## 许可证
 
