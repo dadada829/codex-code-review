@@ -40,12 +40,12 @@ def git_environment():
     return {key: value for key, value in os.environ.items() if key not in names}
 
 
-def run_git(repo, *args):
+def run_git(repo, *args, data=b""):
     """保留路径中的空白和 NUL 分隔符。提交说明可能使用非 UTF-8 编码。"""
     return subprocess.run(
         ["git", "--no-optional-locks", "--no-replace-objects", "--no-lazy-fetch",
-         "-C", str(repo), *args],
-        stdin=subprocess.DEVNULL, capture_output=True, check=True,
+         "-c", "core.fsmonitor=false", "-C", str(repo), *args],
+        input=data, capture_output=True, check=True,
         env={**git_environment(), "LC_ALL": "C"},
     )
 
@@ -79,6 +79,22 @@ def first_parent(repo, head):
     return None
 
 
+def branch_ancestor(repo, base, head):
+    """只有唯一且未受浅克隆边界影响的共同祖先才能直接用于比较。"""
+    bases = git(repo, "merge-base", "--all", base, head).splitlines()
+    if len(bases) != 1:
+        raise ValueError("存在多个最佳共同祖先，请明确比较基线：" + "、".join(bases))
+    ancestor = bases[0]
+    if ancestor not in (base, head) and git(repo, "rev-parse", "--is-shallow-repository").strip() == "true":
+        shallow = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "shallow").rstrip("\r\n")
+        boundaries = set(Path(shallow).read_text("ascii").splitlines())
+        # 共同祖先及其更早历史的截断不影响本次比较。两侧独有的截断可能隐藏更近的基线。
+        unique = git(repo, "rev-list", base, head, "--not", ancestor).splitlines()
+        if not boundaries or not boundaries.isdisjoint(unique):
+            raise ValueError("浅克隆边界可能隐藏更近的共同祖先，无法确认分支差异。请先核实基线或补齐所需历史。")
+    return ancestor
+
+
 def path_fields(raw, key="path"):
     """Git 文件名是字节串。无法解码时保留原始字节，避免不同路径映射到同一名称。"""
     try:
@@ -98,9 +114,49 @@ def snapshot_files(repo, head):
                    "mode": mode, "type": kind, "oid": oid}
 
 
+def worktree_options(repo):
+    """仅在本次比较中关闭外部过滤器，列出无法由普通 diff 可靠判断的路径。"""
+    keys = run_git(repo, "config", "--null", "--list", "--name-only").stdout.split(b"\0")
+    drivers = {key[7:].rsplit(b".", 1)[0] for key in keys
+               if key.startswith(b"filter.") and key.endswith((b".clean", b".process"))}
+    options = []
+    for driver in sorted(drivers):
+        name = driver.decode("utf-8")
+        for setting in ("clean=", "process=", "required=false"):
+            options.extend(("-c", f"filter.{name}.{setting}"))
+
+    pending = []
+    tracked = bytearray()
+    records = run_git(repo, "ls-files", "-v", "--stage", "-z").stdout
+    for record in records.split(b"\0"):
+        if not record:
+            continue
+        meta, path = record.split(b"\t", 1)
+        tag, mode, _, stage = meta.split()
+        if stage != b"0":
+            continue
+        if tag.islower():
+            pending.append({"reason": "assume-unchanged", **path_fields(path)})
+        if tag.upper() == b"S":
+            pending.append({"reason": "skip-worktree", **path_fields(path)})
+        if mode == b"160000":
+            pending.append({"reason": "submodule-worktree", **path_fields(path)})
+        elif drivers:
+            tracked.extend(path + b"\0")
+    if tracked:
+        attrs = run_git(repo, "check-attr", "-z", "--stdin", "filter", data=bytes(tracked)).stdout
+        fields = iter(attrs.split(b"\0"))
+        for path, _, driver in zip(fields, fields, fields):
+            if driver in drivers:
+                pending.append({"reason": "filter", **path_fields(path)})
+    return options, pending
+
+
 def changed_files(repo, layer, *command):
     """解析 --name-status -z。重命名记录比普通记录多一个旧路径。"""
-    data = run_git(repo, *command, "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+    # 只比较子模块指针，避免递归检查子模块工作区时调用其本地过滤器。
+    submodules = "dirty" if layer == "unstaged" else "none"
+    data = run_git(repo, *command, "--no-ext-diff", "--no-textconv", "--ignore-submodules=" + submodules,
                    "--name-status", "-z", "-M", "--").stdout
     fields = iter(data.split(b"\0"))
     changes = []
@@ -124,12 +180,17 @@ def collect(args):
         raise ValueError(f"Git 返回的仓库根目录 {root} 不包含指定路径 {requested}")
     result = {"repo": root, "scope": args.scope, "changes": []}
     changes = result["changes"]
+    warnings = []
 
     # 分开保留两层。即使工作区撤销了暂存的改动，也能看到它。
     if args.scope in ("all", "staged"):
         changes.extend(changed_files(root, "staged", "diff", "--cached"))
     if args.scope in ("all", "unstaged"):
-        changes.extend(changed_files(root, "unstaged", "diff"))
+        options, pending = worktree_options(root)
+        changes.extend(changed_files(root, "unstaged", *options, "diff"))
+        if pending:
+            result["unverified"] = pending
+            warnings.append("部分工作区路径受索引标记、过滤器或子模块边界影响。请核对 unverified，不能据此断言无改动。")
     if args.scope == "all":
         paths = run_git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout
         for path in paths.split(b"\0"):
@@ -151,11 +212,14 @@ def collect(args):
                                              "--no-commit-id", head))
         else:
             base = resolve_commit(root, args.base)
-            ancestor = git(root, "merge-base", base, head).strip()
+            ancestor = branch_ancestor(root, base, head)
             result["merge_base"] = ancestor
             changes.extend(changed_files(root, "branch", "diff", ancestor, head))
-    if any("path_hex" in item or "old_path_hex" in item for item in changes):
-        result["warnings"] = ["存在非 UTF-8 路径。请按 path_hex 或 old_path_hex 核对原始字节，列明未核实项。"]
+    if any("path_hex" in item or "old_path_hex" in item
+           for group in (changes, result.get("unverified", [])) for item in group):
+        warnings.append("存在非 UTF-8 路径。请按 path_hex 或 old_path_hex 核对原始字节，列明未核实项。")
+    if warnings:
+        result["warnings"] = warnings
     return result
 
 

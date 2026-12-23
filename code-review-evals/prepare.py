@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from score import load, validate_rubric
+from score import load, staged_sources, validate_rubric
 
 HERE = Path(__file__).resolve().parent
 
@@ -32,13 +32,14 @@ def prepare(out):
         repo = out / key
         repo.mkdir()
         git(repo, "init", "-q")
-        shutil.copyfile(src / "contract.md", repo / "README.md")
+        sources = staged_sources(src)
+        for name, source in sources.items():
+            if name != "app.py":
+                shutil.copyfile(source, repo / name)
         shutil.copyfile(src / "before.py", repo / "app.py")
-        if (src / "client.py").exists():
-            shutil.copyfile(src / "client.py", repo / "client.py")
         git(repo, "add", "--", ".")
         git(repo, "commit", "-q", "-m", "Initial version")
-        shutil.copyfile(src / "staged.py", repo / "app.py")
+        shutil.copyfile(sources["app.py"], repo / "app.py")
         git(repo, "add", "--", "app.py")
         if (src / "worktree.py").exists():
             shutil.copyfile(src / "worktree.py", repo / "app.py")

@@ -122,6 +122,19 @@ class Scoring(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "C03"):
             template(self.gold, self.raw)
 
+    def test_rubric_locations_match_staged_files(self):
+        bug = self.gold["C03"]["bugs"][0]
+        for file, lines in [("missing.py", [1]), ("before.py", [1]), ("app.py", [2, 4]),
+                            ("client.py", [999]), ("../app.py", [1])]:
+            with self.subTest(file=file, lines=lines):
+                bug.update(file=file, lines=lines)
+                with self.assertRaisesRegex(ValueError, "C03"):
+                    template(self.gold, self.raw)
+                with self.assertRaisesRegex(ValueError, "C03"):
+                    score(self.gold, self.raw, self.marks)
+        bug.update(file="client.py", lines=[5])
+        template(self.gold, self.raw)
+
     def test_failed_example_in_prompt(self):
         prompt = (ROOT / "prompt.md").read_text("utf-8")
         _, fence, block = prompt.partition("```json")

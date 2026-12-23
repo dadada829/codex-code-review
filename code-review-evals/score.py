@@ -35,10 +35,23 @@ def nonempty(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def staged_sources(case):
+    """与 prepare.py 共用待审仓库的文件名及其暂存版本。"""
+    sources = {"app.py": case / "staged.py", "README.md": case / "contract.md"}
+    client = case / "client.py"
+    if client.is_file():
+        sources["client.py"] = client
+    return sources
+
+
 def validate_rubric(gold):
     require(isinstance(gold, dict) and gold, "标注必须是非空对象")
+    cases = {path.name: path for path in (HERE / "cases").iterdir() if path.is_dir()}
     for key, case in gold.items():
         require(nonempty(key), "标注缺少用例编号")
+        require(key in cases, key + " 缺少样本目录")
+        sources = staged_sources(cases[key])
+        lengths = {}
         require(isinstance(case, dict) and isinstance(case.get("bugs"), list), key + " 缺少 bugs 数组")
         seen = set()
         for number, bug in enumerate(case["bugs"], 1):
@@ -53,6 +66,12 @@ def validate_rubric(gold):
             require(isinstance(lines, list) and lines and all(type(n) is int and n > 0 for n in lines),
                     where + " lines 应为非空正整数数组")
             require(bug.get("level") in LEVELS, where + " 级别无效")
+            name = bug["file"]
+            require(name in sources and sources[name].is_file(), f"{where} 的暂存文件不存在：{name}")
+            if name not in lengths:
+                with sources[name].open(encoding="utf-8") as source:
+                    lengths[name] = sum(1 for _ in source)
+            require(max(lines) <= lengths[name], f"{where} 的行号超出 {name} 的 {lengths[name]} 行")
 
 
 def template(gold, reviews):

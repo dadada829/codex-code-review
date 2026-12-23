@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -218,6 +219,91 @@ class CollectorTests(unittest.TestCase):
         self.assertTrue(report["warnings"])
         self.assertEqual(report["changes"], [{"layer": "commit", "status": "R", "path": "new.py",
                                               "old_path": None, "old_path_hex": raw.hex()}])
+
+    def test_shallow_branch_hides_newer_merge_base(self):
+        root = self.commit()
+        common = self.commit(text="common\n")
+        self.git("checkout", "-qb", "topic")
+        self.commit(text="original\n")
+        self.git("checkout", "-q", "main")
+        self.commit("one.py")
+        self.commit("two.py")
+        self.git("checkout", "-qb", "other", root)
+        self.commit("other.py")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "other", "-m", "merge")
+        clone = self.home / "shallow"
+        self.git("clone", "-q", "--no-local", "--depth=3", "--no-single-branch",
+                 str(self.repo), str(clone))
+        args = ("branch", "--base", "origin/main", "--head", "origin/topic")
+        self.assertEqual(self.git("merge-base", "origin/main", "origin/topic", cwd=clone), root)
+        self.assertIn("浅克隆", self.collect(*args, repo=clone, error=1))
+        self.assertEqual(self.collect("branch", "--base", common, "--head", "origin/topic",
+                                      repo=clone)["merge_base"], common)
+        self.git("fetch", "-q", "--unshallow", cwd=clone)
+        result = self.collect(*args, repo=clone)
+        self.assertEqual(result["merge_base"], common)
+        self.assertEqual(result["changes"], [{"layer": "branch", "status": "M", "path": "app.py"}])
+
+    def test_multiple_merge_bases(self):
+        root = self.commit()
+        a = self.commit("a.py")
+        self.git("checkout", "-qb", "other", root)
+        b = self.commit("b.py")
+        self.git("merge", "-q", "--no-ff", a, "-m", "merge B A")
+        other = self.git("commit-tree", "HEAD^{tree}", "-p", a, "-p", b, "-m", "merge A B")
+        error = self.collect("branch", "--base", other, error=1)
+        self.assertIn(a, error)
+        self.assertIn(b, error)
+
+    def test_hidden_index_paths(self):
+        self.commit()
+        self.commit("skip.py")
+        self.git("update-index", "--assume-unchanged", "app.py")
+        self.git("update-index", "--skip-worktree", "skip.py")
+        for name in ("app.py", "skip.py"):
+            (self.repo / name).write_bytes(b"local change\n")
+        original = (self.repo / ".git/index").read_bytes()
+        for scope in ("all", "unstaged"):
+            result = self.collect(scope)
+            self.assertTrue(result["warnings"])
+            self.assertEqual({item["path"]: item["reason"] for item in result["unverified"]},
+                             {"app.py": "assume-unchanged", "skip.py": "skip-worktree"})
+        self.assertNotIn("unverified", self.collect("staged"))
+        self.assertEqual((self.repo / ".git/index").read_bytes(), original)
+
+    def test_worktree_filters_are_not_run(self):
+        self.commit()
+        self.commit("plain.py")
+        self.commit(".gitattributes", "app.py filter=demo\n")
+        marker = self.repo / "marker"
+        self.git("config", "filter.demo.clean", "echo ran >marker && cat")
+        self.git("config", "filter.demo.required", "true")
+        (self.repo / "app.py").write_bytes(b"changed\n")
+        (self.repo / "plain.py").write_bytes(b"plain change\n")
+        for scope in ("all", "unstaged"):
+            result = self.collect(scope)
+            self.assertFalse(marker.exists())
+            self.assertIn("plain.py", [item["path"] for item in result["changes"]])
+            self.assertIn({"path": "app.py", "reason": "filter"}, result["unverified"])
+            self.assertTrue(result["warnings"])
+            self.git("config", "filter.demo.process", "echo ran >marker && exit 1")
+
+    def test_documented_diffs_use_raw_content(self):
+        self.commit()
+        self.commit(".gitattributes", "app.py diff=summary\n")
+        self.git("config", "diff.summary.textconv", "echo converted >marker && echo same #")
+        (self.repo / "app.py").write_bytes(b"changed\n")
+        self.git("add", "app.py")
+        doc = (SCRIPT.parents[1] / "SKILL.md").read_text("utf-8")
+        commands = re.findall(r"\x60git (diff [^\x60]*|show --root [^\x60]*)\x60", doc)
+        self.assertTrue(commands)
+        for command in commands:
+            self.assertIn("--no-ext-diff", command.split())
+            self.assertIn("--no-textconv", command.split())
+        staged = next(cmd for cmd in commands if "--cached" in cmd.split())
+        self.assertIn("+changed", self.git(*staged.split()))
+        self.assertFalse((self.repo / "marker").exists())
 
     def test_invalid_selection(self):
         self.commit()
