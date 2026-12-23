@@ -2,7 +2,7 @@
 name: code-review
 description: 用户要求审查整个仓库、检查本地改动、Review 提交、分支或 PR 时使用。全仓库审查覆盖现有缺陷，变更审查聚焦新引入或扩大的问题。单纯解释代码或实现功能时跳过。
 metadata:
-  version: "4.1"
+  version: "4.2"
 ---
 
 # 代码审查
@@ -11,7 +11,7 @@ metadata:
 
 ## 1. 收集待审文件
 
-以用户指定的仓库、版本和路径为准。用户只要求审查给出的补丁时直接读补丁。审查本地 Git 仓库时，用终端运行 [变更收集脚本](scripts/collect_changes.py)。需要 Python 3.7+ 和 Git，无需安装第三方包。
+以用户指定的仓库、版本和路径为准。用户只要求审查给出的补丁时直接读补丁。审查本地 Git 仓库时，用终端运行 [变更收集脚本](scripts/collect_changes.py)。需要 Python 3.7+ 和支持 `--no-lazy-fetch` 的 Git，无需安装第三方包。
 
 ### 选择参数并执行
 
@@ -38,6 +38,8 @@ python "SKILL_DIR/scripts/collect_changes.py" --repo "REPO" --scope staged
 
 先检查退出码。成功时解析标准输出中的 JSON。`repo` 是仓库根目录，`changes` 中每条记录包含版本层次 `layer`、Git 状态 `status` 和相对路径 `path`，重命名还包含 `old_path`。按用户指定路径过滤，重命名要考虑新旧路径。变更清单为空时说明范围内没有变更，不扩大范围。快照清单为空时说明该版本没有已跟踪文件。
 
+检查顶层的 `warnings`。非 UTF-8 路径对应的 `path` 或 `old_path` 为 null，原始字节保存在 `path_hex` 或 `old_path_hex`。按字节区分路径，不猜编码。快照中的普通文件可用 `git cat-file blob OID` 读取清单中的对象。继续核查正常路径，明确列出仍未核实的条目。
+
 例如，`--scope all` 的返回值可能如下，仓库路径已简化。
 
 ```json
@@ -54,20 +56,28 @@ python "SKILL_DIR/scripts/collect_changes.py" --repo "REPO" --scope staged
 
 保留 `shipping.py` 的两条记录。工作区可能已经修复暂存的错误。分别核对两层，说明问题存在于哪个版本。审查全部改动时也检查最终合并效果。只审暂存区时，涉及需求、调用方和测试的证据也应取自暂存区，避免使用工作区中尚未提交的修正。
 
-在返回的 `repo` 根目录中按下表取证。后续 Git 命令与收集器保持同一环境，在子进程中清除 `git rev-parse --local-env-vars` 列出的仓库局部变量，避免继承其他仓库的索引或工作树。不要改写用户的持久配置。将路径作为独立的字面量参数传入，重命名时带上新旧路径。将 `HEAD_ID` 和 `BASE_ID` 分别替换为返回的 `head` 和 `merge_base`。
+在返回的 `repo` 根目录中取证。先在子进程中清除 `git rev-parse --local-env-vars` 列出的仓库局部变量。所有取证和回退命令（包括 `show`、`cat-file`、`ls-tree`）中的 `git` 都代表以下完整前缀，确保读取原始对象并禁止按需下载。不要改写用户的持久配置。
+
+```text
+git --no-optional-locks --no-replace-objects --no-lazy-fetch --literal-pathspecs
+```
+
+将路径作为独立参数传入，重命名时带上新旧路径。将 `HEAD_ID` 和 `BASE_ID` 分别替换为返回的 `head` 和 `merge_base`。保留子模块差异，区分指针更新与子模块内部未提交的改动，不自动进入子模块。
 
 | layer | 读取方式 |
 | --- | --- |
-| staged | `git diff --cached --`，用 `git show :路径` 读取暂存版本 |
-| unstaged | `git diff --`，读取工作区版本 |
+| staged | `git diff --cached --ignore-submodules=none --`，用 `git show :路径` 读取暂存版本 |
+| unstaged | `git diff --ignore-submodules=none --`，读取工作区版本 |
 | untracked | 在授权范围内直接读取相关新文件，避免展示敏感值 |
-| commit | 用返回的 `parent` 作为 `PARENT_ID`，执行 `git diff PARENT_ID HEAD_ID --`。仅当 `parent` 为 null 时用 `git show --root HEAD_ID --` |
+| commit | 用返回的 `parent` 作为 `PARENT_ID`，执行 `git diff --ignore-submodules=none PARENT_ID HEAD_ID --`。仅当 `parent` 为 null 时用 `git show --root --ignore-submodules=none HEAD_ID --` |
 | repository | 每条 `status` 为 `present`。按清单用 `git show HEAD_ID:路径` 读取已提交文件。`type=commit` 是子模块指针，`mode=120000` 是符号链接，勿自动跟随到外部 |
-| branch | `git diff BASE_ID HEAD_ID --` |
+| branch | `git diff --ignore-submodules=none BASE_ID HEAD_ID --` |
 
 调用方、配置和测试也要读对应版本。审查提交、分支或快照时用 `git show HEAD_ID:路径`。按实际代码和行为选择专项。
 
 ### 处理失败
+
+部分克隆缺少提交树或文件对象时，说明受影响的范围。Git 不支持上述只读选项时也要说明限制。不要移除选项重试或擅自补拉对象。
 
 退出码 2 表示参数有误，1 表示执行或读取失败。检查标准错误并修正路径、参数或版本。若脚本不可用，用等价 Git 命令核对原范围，完整快照用 `git ls-tree -r -z --full-tree HEAD_ID`，全部改动还要用 `git ls-files --others --exclude-standard` 补查未跟踪文件。仅当范围确实可核实时才给出完整结论。遇到未解决冲突、缺少必要历史或输出被截断时，说明尚未核实的部分。缺少父提交时不要把浅克隆边界当成首次提交或退回全仓库审查。仅在用户已授权时获取缺失的历史。命令失败不能视为零变更。
 

@@ -41,6 +41,8 @@ python score.py results/skill.json --marks results/skill.marks.json
 
 ## 重新发起一次审查
 
+V4.2 在生成仓库、创建裁决表和评分前都会校验标注。每个根因需要用例内唯一的非空 `id`（保留“待裁定”）、非空的 `file` 和 `reason`、正整数行号组成的非空 `lines` 数组和 P0 至 P3 的 `level`。未完成的审查按 [prompt.md](prompt.md) 中的示例填写 `failed`、空的 `findings` 和失败原因。复现 V4.0 原始输入时请使用[当时的评测目录](https://github.com/dadada829/codex-code-review/tree/b9fee5ee4d9450b9363671bc656f33f6f7576c1d/code-review-evals)。
+
 1. 执行下面的命令。输出目录必须尚不存在。脚本只在新目录中为每题创建一个本地仓库，提交合成基线并暂存待审版本。不会向远端推送。给审查者提供这些仓库与提示词，保留原始案例、答案和评分文件在审查范围外。
 
 ```powershell

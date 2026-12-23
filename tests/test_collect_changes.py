@@ -23,8 +23,8 @@ class CollectorTests(unittest.TestCase):
                         GIT_AUTHOR_EMAIL="test@example.invalid", GIT_COMMITTER_EMAIL="test@example.invalid")
         self.git("init", "-q", "-b", "main", str(self.repo), cwd=self.home)
 
-    def git(self, *args, cwd=None):
-        data = subprocess.check_output(["git", *args], cwd=cwd or self.repo, env=self.env)
+    def git(self, *args, cwd=None, stdin=None):
+        data = subprocess.check_output(["git", *args], cwd=cwd or self.repo, env=self.env, input=stdin)
         return data.decode("utf-8").strip()
 
     def commit(self, path="app.py", text="original\n"):
@@ -147,6 +147,77 @@ class CollectorTests(unittest.TestCase):
         for result in (branch, merged):
             self.assertEqual(result["changes"], [
                 {"layer": result["scope"], "status": "R", "old_path": "app.py", "path": "renamed.py"}])
+
+    def test_ignored_submodule_pointer(self):
+        old = self.commit()
+        new = self.commit("next.py")
+        self.git("clone", "-q", str(self.repo), str(self.repo / "dep"))
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{old},dep")
+        base = self.commit(".gitmodules", '[submodule "dep"]\n\tpath = dep\n\turl = ./dep\n\tignore = all\n')
+        self.assertEqual(self.collect("unstaged")["changes"],
+                         [{"layer": "unstaged", "status": "M", "path": "dep"}])
+        self.git("update-index", "--cacheinfo", f"160000,{new},dep")
+        for scope in ("all", "staged"):
+            with self.subTest(scope=scope):
+                self.assertEqual(self.collect(scope)["changes"],
+                                 [{"layer": "staged", "status": "M", "path": "dep"}])
+        self.git("commit", "-qm", "update gitlink")
+        for args in [("commit",), ("branch", "--base", base)]:
+            with self.subTest(scope=args[0]):
+                self.assertEqual(self.collect(*args)["changes"],
+                                 [{"layer": args[0], "status": "M", "path": "dep"}])
+
+    def test_replaced_commit_uses_original_tree_and_parent(self):
+        first = self.commit()
+        head = self.commit("next.py")
+        self.git("replace", head, first)
+        self.assertEqual(self.git("ls-tree", "--name-only", head), "app.py")
+        snapshot = self.collect("repository", "--head", head)
+        self.assertEqual([x["path"] for x in snapshot["changes"]], ["app.py", "next.py"])
+        change = self.collect("commit", "--head", head)
+        self.assertEqual(change["parent"], first)
+        self.assertEqual(change["changes"], [{"layer": "commit", "status": "A", "path": "next.py"}])
+        self.assertEqual(self.collect("branch", "--base", first)["merge_base"], first)
+
+    def test_partial_clone_does_not_download_tree(self):
+        self.commit()
+        self.git("config", "uploadpack.allowFilter", "true")
+        partial = self.home / "partial"
+        self.git("clone", "-qn", "--no-local", "--filter=tree:0", str(self.repo), str(partial))
+        tree = self.git("rev-parse", "HEAD^{tree}")
+
+        def missing():
+            return self.git("rev-list", "--objects", "--all", "--missing=print", cwd=partial).splitlines()
+
+        self.assertIn("?" + tree, missing())
+        self.collect("repository", repo=partial, error=1, GIT_NO_LAZY_FETCH="0")
+        self.assertIn("?" + tree, missing())
+        self.git("cat-file", "-p", tree, cwd=partial)
+        self.assertEqual(self.collect("repository", repo=partial)["changes"][0]["path"], "app.py")
+
+    def test_non_utf8_paths_and_rename(self):
+        self.commit()
+        blob = self.git("rev-parse", "HEAD:app.py").encode("ascii")
+        raw = b"legacy-\xb1\xa8\xb1\xed.py"
+
+        def make_tree(path):
+            entries = [b"100644 blob " + blob + b"\t" + name + b"\0" for name in (b"app.py", path)]
+            return self.git("mktree", "-z", stdin=b"".join(entries))
+
+        head = self.git("commit-tree", make_tree(raw), "-m", "legacy")
+        for scope in ("repository", "commit"):
+            with self.subTest(scope=scope):
+                report = self.collect(scope, "--head", head)
+                self.assertTrue(report["warnings"])
+                normal, legacy = report["changes"]
+                self.assertEqual(normal["path"], "app.py")
+                self.assertIsNone(legacy["path"])
+                self.assertEqual(bytes.fromhex(legacy["path_hex"]), raw)
+        renamed = self.git("commit-tree", make_tree(b"new.py"), "-p", head, "-m", "rename")
+        report = self.collect("commit", "--head", renamed)
+        self.assertTrue(report["warnings"])
+        self.assertEqual(report["changes"], [{"layer": "commit", "status": "R", "path": "new.py",
+                                              "old_path": None, "old_path_hex": raw.hex()}])
 
     def test_invalid_selection(self):
         self.commit()

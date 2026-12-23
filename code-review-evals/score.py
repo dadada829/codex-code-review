@@ -6,6 +6,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PENDING = "待裁定"
+LEVELS = ("P0", "P1", "P2", "P3")
 
 
 def require(condition, message):
@@ -30,20 +31,45 @@ def fingerprint(obj):
     return hashlib.sha256(data).hexdigest()
 
 
+def nonempty(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def validate_rubric(gold):
+    require(isinstance(gold, dict) and gold, "标注必须是非空对象")
+    for key, case in gold.items():
+        require(nonempty(key), "标注缺少用例编号")
+        require(isinstance(case, dict) and isinstance(case.get("bugs"), list), key + " 缺少 bugs 数组")
+        seen = set()
+        for number, bug in enumerate(case["bugs"], 1):
+            where = f"{key} 第 {number} 条标注"
+            require(isinstance(bug, dict), where + " 必须是对象")
+            identifier = bug.get("id")
+            require(nonempty(identifier) and identifier != PENDING and identifier not in seen,
+                    where + " ID 无效或重复")
+            seen.add(identifier)
+            require(nonempty(bug.get("file")) and nonempty(bug.get("reason")), where + " 缺少文件或依据")
+            lines = bug.get("lines")
+            require(isinstance(lines, list) and lines and all(type(n) is int and n > 0 for n in lines),
+                    where + " lines 应为非空正整数数组")
+            require(bug.get("level") in LEVELS, where + " 级别无效")
+
+
 def template(gold, reviews):
+    validate_rubric(gold)
     require(isinstance(reviews, dict) and reviews.keys() == gold.keys(), "审查结果编号与标注不一致")
     labels = {}
     for key, review in reviews.items():
         require(isinstance(review, dict) and review.get("status") in ("ok", "failed"), key + " 状态无效")
-        require(isinstance(review.get("note"), str) and review["note"].strip(), key + " 缺少检查说明")
+        require(nonempty(review.get("note")), key + " 缺少检查说明")
         findings = review.get("findings")
         require(isinstance(findings, list), key + " 缺少 findings 数组")
         require(review["status"] == "ok" or not findings, key + " 失败时请保留说明，清空 findings")
         for item in findings:
-            require(isinstance(item, dict) and all(isinstance(item.get(k), str)
-                    and item[k].strip() for k in ("file", "reason")), key + " 缺少文件或依据")
+            require(isinstance(item, dict) and nonempty(item.get("file")) and nonempty(item.get("reason")),
+                    key + " 缺少文件或依据")
             require(type(item.get("line")) is int and item["line"] > 0, key + " 行号无效")
-            require(item.get("level") in ("P0", "P1", "P2", "P3"), key + " 级别无效")
+            require(item.get("level") in LEVELS, key + " 级别无效")
         labels[key] = [PENDING] * len(findings)
     return {"source": fingerprint([gold, reviews]), "labels": labels}
 
@@ -62,7 +88,6 @@ def score(gold, reviews, decisions):
     failed, details = [], {}
     for key, case in gold.items():
         bugs = {b["id"]: b for b in case["bugs"]}
-        require(len(bugs) == len(case["bugs"]) and PENDING not in bugs, key + " 标注 ID 冲突")
         total += len(bugs)
         clean += int(not bugs)
         review = reviews[key]

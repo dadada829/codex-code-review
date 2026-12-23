@@ -1,5 +1,6 @@
 """从本目录运行 python -B -m unittest -v。只执行随包提供的合成用例。"""
 from datetime import date
+import json
 from pathlib import Path
 import runpy
 import unittest
@@ -104,6 +105,37 @@ class Scoring(unittest.TestCase):
         self.assertIsNone(result["metrics"])
         self.assertEqual(result["counts"]["exact_cases"], 7)
         self.assertEqual(result["counts"]["failed"], ["C02"])
+
+    def test_invalid_rubric_rejected_before_marking_and_scoring(self):
+        bugs = self.gold["C03"]["bugs"]
+        original = bugs[0]
+        for field, value in [("level", "P9"), ("lines", [0]), ("lines", ["3"]), ("lines", []),
+                             ("lines", [True]), ("file", " "), ("reason", ""), ("id", None),
+                             ("id", "待裁定")]:
+            with self.subTest(field=field, value=value):
+                bugs[0] = {**original, field: value}
+                with self.assertRaisesRegex(ValueError, "C03"):
+                    template(self.gold, self.raw)
+                with self.assertRaisesRegex(ValueError, "C03"):
+                    score(self.gold, self.raw, self.marks)
+        bugs[:] = [original, original]
+        with self.assertRaisesRegex(ValueError, "C03"):
+            template(self.gold, self.raw)
+
+    def test_failed_example_in_prompt(self):
+        prompt = (ROOT / "prompt.md").read_text("utf-8")
+        _, fence, block = prompt.partition("```json")
+        self.assertTrue(fence, "提示词缺少可供评分器验证的失败示例")
+        example = json.loads(block.partition("```")[0])
+        self.assertEqual(example["status"], "failed")
+        self.raw["C03"] = example
+        self.marks["labels"]["C03"] = []
+        result = self.recalculate()
+        self.assertIsNone(result["metrics"])
+        self.assertEqual(result["cases"]["C03"]["unassessed"], ["iterator"])
+        example["findings"] = self.raw["C01"]["findings"]
+        with self.assertRaisesRegex(ValueError, "C03"):
+            template(self.gold, self.raw)
 
     def test_missing_case(self):
         del self.raw["C08"]

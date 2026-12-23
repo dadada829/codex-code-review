@@ -1,4 +1,4 @@
-# Codex Code Review V4.1
+# Codex Code Review V4.2
 
 一个用中文编写的 Codex 代码审查 Skill，附带可复跑的对照评测。可以检查整个仓库的已提交快照，也可以只审查本地改动、指定提交或分支差异。报告会区分已确认缺陷和待验证的疑点。
 
@@ -6,7 +6,7 @@
 
 ## 快速开始
 
-先克隆仓库。使用本地文件收集脚本需要 Git 和 Python 3.7+，评测工具建议使用 Python 3.9 或更高版本。Python 脚本只依赖标准库。
+先克隆仓库。收集脚本需要 Python 3.7+ 和支持 `--no-lazy-fetch` 的 Git。可用 `git --no-lazy-fetch --version` 检查。评测工具建议使用 Python 3.9 或更高版本。Python 脚本只依赖标准库。
 
 ```sh
 git clone https://github.com/dadada829/codex-code-review.git
@@ -59,7 +59,11 @@ python code-review/scripts/collect_changes.py --repo "/path/to/repo" --scope sta
 | 指定提交 | `--scope commit --head HEAD` |
 | 当前分支相对目标分支 | `--scope branch --base main --head HEAD` |
 
-V4.1 会隔离来自其他仓库的 Git 环境变量。分支和标签同名时，使用 `refs/heads/release` 或 `refs/tags/release` 等完整名称指定目标。浅克隆缺少所需父提交时，单提交审查会报错，不会把整个仓库列为新增。收集器不会自动拉取历史。
+收集器会隔离来自其他仓库的 Git 环境变量。分支和标签同名时，使用 `refs/heads/release` 或 `refs/tags/release` 等完整名称指定目标。浅克隆缺少所需父提交时，单提交审查会报错。
+
+V4.2 按原始 Git 对象读取指定版本，忽略本地 `git replace` 替换记录。差异清单会列出被忽略配置隐藏的子模块指针变更。部分克隆缺少必要对象时，收集器禁止按需下载并报告读取失败。
+
+遇到非 UTF-8 文件名时，清单保留其他文件并返回 `warnings`。无法解码的 `path` 或 `old_path` 为 null，原始字节以十六进制保存在 `path_hex` 或 `old_path_hex`。调用方应检查这些字段并说明尚未核实的路径。
 
 ## 阅读源码
 
@@ -81,7 +85,7 @@ python -B -m unittest discover -s tests -v
 
 ## 复跑 V4.0 评测
 
-以下命令从仓库根目录进入评测目录，运行 16 项测试并复算两组已保存的回答。复算无需调用模型。
+以下命令从仓库根目录进入评测目录，运行评测测试并复算两组已保存的回答。复算无需调用模型。
 
 ```sh
 cd code-review-evals
@@ -90,7 +94,7 @@ python score.py results/baseline.json --marks results/baseline.marks.json
 python score.py results/skill.json --marks results/skill.marks.json
 ```
 
-V4.0 的一次对照中，两组都检出了 8 个合成 Python 用例中的全部 5 个预设缺陷，均无误报。这批样本尚未显示 Skill 提高了检出率。这组数据保留了 V4.0 的[历史输入清单](code-review-evals/results/manifest.json)，对应[当时的版本](https://github.com/dadada829/codex-code-review/tree/b9fee5ee4d9450b9363671bc656f33f6f7576c1d)。要为 V4.1 发起新一轮模型审查或添加自己的用例，请参阅[评测教程](code-review-evals/README.md)。
+V4.0 的一次对照中，两组都检出了 8 个合成 Python 用例中的全部 5 个预设缺陷，均无误报。这批样本尚未显示 Skill 提高了检出率。这组数据保留了 V4.0 的[历史输入清单](code-review-evals/results/manifest.json)，对应[当时的版本](https://github.com/dadada829/codex-code-review/tree/b9fee5ee4d9450b9363671bc656f33f6f7576c1d)。要为 V4.2 发起新一轮模型审查或添加自己的用例，请参阅[评测教程](code-review-evals/README.md)。
 
 ## 许可证
 

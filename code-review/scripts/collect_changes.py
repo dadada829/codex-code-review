@@ -43,7 +43,8 @@ def git_environment():
 def run_git(repo, *args):
     """保留路径中的空白和 NUL 分隔符。提交说明可能使用非 UTF-8 编码。"""
     return subprocess.run(
-        ["git", "--no-optional-locks", "-C", str(repo), *args],
+        ["git", "--no-optional-locks", "--no-replace-objects", "--no-lazy-fetch",
+         "-C", str(repo), *args],
         stdin=subprocess.DEVNULL, capture_output=True, check=True,
         env={**git_environment(), "LC_ALL": "C"},
     )
@@ -78,30 +79,39 @@ def first_parent(repo, head):
     return None
 
 
+def path_fields(raw, key="path"):
+    """Git 文件名是字节串。无法解码时保留原始字节，避免不同路径映射到同一名称。"""
+    try:
+        return {key: raw.decode("utf-8")}
+    except UnicodeDecodeError:
+        return {key: None, key + "_hex": raw.hex()}
+
+
 def snapshot_files(repo, head):
     """使用提交树清单，避免把索引、磁盘上的未提交文件或子模块内容混入快照。"""
-    records = git(repo, "ls-tree", "-r", "-z", "--full-tree", head, "--")
-    for record in records.split("\0"):
+    records = run_git(repo, "ls-tree", "-r", "-z", "--full-tree", head, "--").stdout
+    for record in records.split(b"\0"):
         if record:
-            meta, path = record.split("\t", 1)
-            mode, kind, oid = meta.split()
-            yield {"layer": "repository", "status": "present", "path": path,
+            meta, path = record.split(b"\t", 1)
+            mode, kind, oid = meta.decode("ascii").split()
+            yield {"layer": "repository", "status": "present", **path_fields(path),
                    "mode": mode, "type": kind, "oid": oid}
 
 
 def changed_files(repo, layer, *command):
     """解析 --name-status -z。重命名记录比普通记录多一个旧路径。"""
-    data = git(repo, *command, "--no-ext-diff", "--no-textconv",
-               "--name-status", "-z", "-M", "--")
-    fields = iter(data.split("\0"))
+    data = run_git(repo, *command, "--no-ext-diff", "--no-textconv", "--ignore-submodules=none",
+                   "--name-status", "-z", "-M", "--").stdout
+    fields = iter(data.split(b"\0"))
     changes = []
     for status in fields:
         if not status:  # 空输出或最后一个 NUL
             break
-        item = {"layer": layer, "status": status[0]}
-        if status[0] in ("R", "C"):
-            item["old_path"] = next(fields)
-        item["path"] = next(fields)
+        kind = status[:1].decode("ascii")
+        item = {"layer": layer, "status": kind}
+        if kind in ("R", "C"):
+            item.update(path_fields(next(fields), "old_path"))
+        item.update(path_fields(next(fields)))
         changes.append(item)
     return changes
 
@@ -121,10 +131,10 @@ def collect(args):
     if args.scope in ("all", "unstaged"):
         changes.extend(changed_files(root, "unstaged", "diff"))
     if args.scope == "all":
-        paths = git(root, "ls-files", "--others", "--exclude-standard", "-z")
-        for path in paths.split("\0"):
+        paths = run_git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout
+        for path in paths.split(b"\0"):
             if path:
-                changes.append({"layer": "untracked", "status": "?", "path": path})
+                changes.append({"layer": "untracked", "status": "?", **path_fields(path)})
 
     if args.scope in REVISION_SCOPES:
         head = resolve_commit(root, args.head or "HEAD")
@@ -144,6 +154,8 @@ def collect(args):
             ancestor = git(root, "merge-base", base, head).strip()
             result["merge_base"] = ancestor
             changes.extend(changed_files(root, "branch", "diff", ancestor, head))
+    if any("path_hex" in item or "old_path_hex" in item for item in changes):
+        result["warnings"] = ["存在非 UTF-8 路径。请按 path_hex 或 old_path_hex 核对原始字节，列明未核实项。"]
     return result
 
 
@@ -154,6 +166,10 @@ def main():
     except subprocess.CalledProcessError as exc:
         detail = exc.stderr.decode("utf-8", errors="replace").strip()
         print(detail or f"Git 操作失败，退出码为 {exc.returncode}。请检查比较版本及共同历史。", file=sys.stderr)
+        if "--no-lazy-fetch" in detail:
+            print("请使用支持 --no-lazy-fetch 的 Git。", file=sys.stderr)
+        elif any(word in detail for word in ("object", "tree", "promisor", "lazy fetch")):
+            print("已禁止自动获取缺失对象。请确认所需对象在本地可用。", file=sys.stderr)
         return 1
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
