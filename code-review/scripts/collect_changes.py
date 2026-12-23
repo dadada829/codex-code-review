@@ -152,7 +152,7 @@ def filter_settings(repo, *context):
     """从实际执行命令的 Git 环境读取过滤器，兼容按 gitdir 条件载入的配置。"""
     keys = run_git(repo, *context, "config", "--null", "--list", "--name-only").stdout.split(b"\0")
     drivers = {key[7:].rsplit(b".", 1)[0] for key in keys
-               if key.startswith(b"filter.") and key.endswith((b".clean", b".process"))}
+               if key.startswith(b"filter.") and key.endswith((b".clean", b".process", b".required"))}
     options = {}
     for driver in sorted(drivers):
         name = driver.decode("utf-8")
@@ -161,11 +161,12 @@ def filter_settings(repo, *context):
     return drivers, options
 
 
-def worktree_options(repo, index, records):
-    """仅在本次比较中关闭外部过滤器，列出无法由普通 diff 可靠判断的路径。"""
+def prepare_worktree_diff(repo, index, records, intents):
+    """在临时索引上强制核对内容，关闭外部过滤器，并保留需要单独核实的路径。"""
     drivers, options = filter_settings(repo)
     pending = []
     tracked = bytearray()
+    recheck = bytearray()
     for record in records.split(b"\0"):
         if not record:
             continue
@@ -179,14 +180,22 @@ def worktree_options(repo, index, records):
             pending.append({"reason": "skip-worktree", **path_fields(path)})
         if mode == b"160000":
             pending.append({"reason": "submodule-worktree", **path_fields(path)})
-        elif drivers:
+            continue
+        if drivers:
             tracked.extend(path + b"\0")
+        # 去掉 ls-files -v 的标记列，按原模式、对象和路径重新登记，清除 stat 缓存。
+        # 只处理普通的已缓存条目，保留隐藏标记、冲突阶段和 git add -N 占位符。
+        if tag == b"H" and path not in intents:
+            recheck.extend(record[2:] + b"\0")
     if tracked:
         attrs = run_git(repo, "check-attr", "-z", "--stdin", "filter", data=bytes(tracked), index=index).stdout
         fields = iter(attrs.split(b"\0"))
         for path, _, driver in zip(fields, fields, fields):
             if driver in drivers:
                 pending.append({"reason": "filter", **path_fields(path)})
+    if recheck:
+        run_git(repo, "-c", "core.ignoreStat=false", "update-index", "-z", "--index-info",
+                data=bytes(recheck), index=index, config=options)
     return options, pending
 
 
@@ -327,7 +336,7 @@ def local_changes(root, args, result, warnings, directory):
         changes.extend(changed_files(root, "staged", "diff", "--cached", "--ita-invisible-in-index",
                                      *base, index=index))
     if scope in ("all", "unstaged"):
-        options, pending = worktree_options(root, index, records)
+        options, pending = prepare_worktree_diff(root, index, records, intents)
         changes.extend(changed_files(root, "unstaged", "-c", "diff.autoRefreshIndex=true",
                                      "diff", index=index, config=options))
         if pending:
@@ -343,9 +352,17 @@ def local_changes(root, args, result, warnings, directory):
             prefix = directory.relative_to(Path(root).resolve()).as_posix().encode("utf-8") + b"/"
         except ValueError:
             prefix = None
+        nested = []
         for path in paths.split(b"\0"):
-            if path and not (prefix and path.startswith(prefix)):
-                changes.append({"layer": "untracked", "status": "?", **path_fields(path)})
+            if not path or (prefix and path.startswith(prefix)):
+                continue
+            fields = path_fields(path)
+            changes.append({"layer": "untracked", "status": "?", **fields})
+            if path.endswith(b"/"):
+                nested.append({"reason": "nested-repository", **fields})
+        if nested:
+            result.setdefault("unverified", []).extend(nested)
+            warnings.append("未跟踪的嵌套仓库只列出目录，未检查内部文件。需要时请单独审查。")
 
 
 def collect(args):

@@ -371,6 +371,68 @@ class CollectorTests(unittest.TestCase):
         self.assertIn(a, error)
         self.assertIn(b, error)
 
+    def test_same_size_and_mtime_still_compares_content(self):
+        self.commit()
+        self.git("config", "core.trustctime", "false")
+        self.git("config", "core.checkStat", "minimal")
+        path = self.repo / "app.py"
+        stamp = (1000000000, 1000000000)
+        path.write_bytes(b"x = 1\n")
+        os.utime(path, stamp)
+        self.git("add", "app.py")
+        staged = self.collect("staged")
+        index = self.repo / ".git/index"
+        before = index.read_bytes(), index.stat().st_mtime_ns
+        path.write_bytes(b"x = 2\n")
+        os.utime(path, stamp)
+        for scope in ("unstaged", "all"):
+            with self.subTest(scope=scope):
+                report = self.collect(scope, "--expect-snapshot", staged["snapshot"])
+                expected = staged["changes"] if scope == "all" else []
+                self.assertEqual(report["changes"], expected + [
+                    {"layer": "unstaged", "status": "M", "path": "app.py"}])
+                self.assertEqual(report["index_entries"], staged["index_entries"])
+                self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before)
+
+    def test_content_check_preserves_git_conversions_and_intent(self):
+        self.commit(".gitattributes", "*.py text eol=crlf\n")
+        self.commit("app.py", "x = 1\n")
+        (self.repo / "app.py").write_bytes(b"x = 1\r\n")
+        (self.repo / "new.py").write_bytes(b"")
+        self.git("add", "-N", "new.py")
+        self.git("update-index", "--split-index")
+        report = self.collect("all")
+        self.assertEqual(report["changes"], [{"layer": "unstaged", "status": "A", "path": "new.py"}])
+        self.assertEqual(report["intent_to_add"], [{"path": "new.py"}])
+        self.assertEqual(report["index_entries"], [])
+
+    def test_required_filter_without_command(self):
+        self.commit()
+        self.commit("other.py")
+        self.commit(".gitattributes", "app.py filter=demo\n")
+        self.git("config", "filter.demo.required", "true")
+        for name in ("app.py", "other.py"):
+            (self.repo / name).write_bytes(b"changed\n")
+        for scope in ("unstaged", "all"):
+            with self.subTest(scope=scope):
+                report = self.collect(scope)
+                self.assertEqual(report["unverified"], [{"reason": "filter", "path": "app.py"}])
+                self.assertTrue(report["warnings"])
+                self.assertEqual([item["path"] for item in report["changes"]], ["app.py", "other.py"])
+        self.assertEqual(self.git("config", "filter.demo.required"), "true")
+
+    def test_nested_repository_is_an_unverified_boundary(self):
+        self.commit()
+        nested = self.repo / "nested"
+        self.git("clone", "-q", str(self.repo), str(nested))
+        (nested / "inside.py").write_bytes(b"inside\n")
+        (self.repo / "outside.py").write_bytes(b"outside\n")
+        report = self.collect("all")
+        self.assertEqual(report["unverified"], [{"reason": "nested-repository", "path": "nested/"}])
+        self.assertTrue(report["warnings"])
+        self.assertEqual([item["path"] for item in report["changes"]], ["nested/", "outside.py"])
+        self.assertNotIn("unverified", self.collect("unstaged"))
+
     def test_hidden_index_paths(self):
         self.commit()
         self.commit("skip.py")

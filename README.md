@@ -1,8 +1,8 @@
-# Codex Code Review V4.7
+# Codex Code Review V4.8
 
 用中文向 Codex 发起代码审查。它会按你指定的 Git 版本读取代码，追踪调用方和测试，按影响列出**触发条件、代码位置、实际后果和修复建议**。仅要求审查时保持只读，不改文件、不暂存，也不在远端发表评论。
 
-[快速开始](#快速开始) · [选择审查范围](#选择审查范围) · [V4.7 更新](#v47-更新) · [测试与评测](#测试与评测) · [MIT 许可证](LICENSE)
+[快速开始](#快速开始) · [选择审查范围](#选择审查范围) · [V4.8 更新](#v48-更新) · [测试与评测](#测试与评测) · [MIT 许可证](LICENSE)
 
 ## 审查结果示例
 
@@ -48,7 +48,7 @@ else
 fi
 ```
 
-**已有旧版**时，先找到当前使用的 `code-review/SKILL.md`，查看开头的 `metadata.version`。如果旧版位于 `~/.codex/skills/code-review/`，请在原位置更新，避免重复安装。先备份本地修改，再用新版 `code-review/` 目录替换旧版。V4.7 的版本字段为 `version: "4.7"`。
+**已有旧版**时，先找到当前使用的 `code-review/SKILL.md`，查看开头的 `metadata.version`。如果旧版位于 `~/.codex/skills/code-review/`，请在原位置更新，避免重复安装。先备份本地修改，再用新版 `code-review/` 目录替换旧版。V4.8 的版本字段为 `version: "4.8"`。
 
 在待审项目中新开 Codex 会话，输入一条请求即可开始。
 
@@ -79,7 +79,19 @@ python code-review/scripts/collect_changes.py --repo . --scope repository
 
 分支和标签同名时，用 `refs/heads/release`、`refs/tags/release` 等完整引用或提交 ID 指定版本。浅克隆缺少父提交时，单提交审查会报错，不能据此判断没有变更。
 
-## V4.7 更新
+## V4.8 更新
+
+本版修复 3 个本地审查问题，新增 4 项回归测试。
+
+| 场景 | V4.8 的处理方式 |
+| --- | --- |
+| 修改文件后大小和修改时间都与暂存时相同 | `all` 和 `unstaged` 在索引副本上清除普通已跟踪文件的状态缓存，让 Git 重新比较内容，保留换行转换规则和待添加标记 |
+| 过滤器只配置了 `required=true`，缺少处理命令 | 收集期间禁用该过滤器，将受影响的路径标为 `filter`，继续检查其他文件 |
+| 工作区内有未跟踪的嵌套 Git 仓库 | `all` 保留目录记录，在 `unverified` 中标为 `nested-repository` 并提示内部文件尚未检查 |
+
+重新比较内容会增加磁盘读取量，大型仓库可能耗时更长。只审暂存区时仍使用 `staged`。如需检查嵌套仓库内部的改动，请把该目录作为独立仓库指定给 Codex。
+
+### V4.7 更新
 
 本版修复 4 个问题，新增 6 项回归测试。
 
@@ -177,7 +189,7 @@ python code-review/scripts/collect_changes.py --repo . --scope staged --expect-s
 
 ## 测试与评测
 
-### 运行 V4.7 的 65 项自动化测试
+### 运行 V4.8 的 69 项自动化测试
 
 在仓库根目录执行，需要 Python 3.9+ 和支持 `--no-lazy-fetch`、`git init -b` 的 Git。
 
@@ -188,12 +200,12 @@ python -B -m unittest discover -s code-review-evals -v
 
 | 测试集 | 数量 | 检查内容 |
 | --- | ---: | --- |
-| [Skill 本体](tests/) | 34 | 在临时 Git 仓库中验证六种审查范围和 Git 边界情况，检查入口与资源链接 |
+| [Skill 本体](tests/) | 38 | 在临时 Git 仓库中验证六种审查范围和 Git 边界情况，检查入口与资源链接 |
 | [评测工具](code-review-evals/test_eval.py) | 31 | 验证 8 个教学用例的行为、标注校验、失败处理和评分回放 |
 
 ### 复算 V4.0 的历史对照结果
 
-上述自动化测试验证脚本和评测材料的行为。**V4.7 尚未重新开展模型对照评测。** 在 [V4.0 的一次对照](code-review-evals/results/report.md)中，普通审查组和 Skill 组均检出了 8 个合成 Python 仓库中的全部 5 个预设缺陷，均无误报。这批样本尚未显示 Skill 提高了检出率。
+上述自动化测试验证脚本和评测材料的行为。**V4.8 尚未重新开展模型对照评测。** 在 [V4.0 的一次对照](code-review-evals/results/report.md)中，普通审查组和 Skill 组均检出了 8 个合成 Python 仓库中的全部 5 个预设缺陷，均无误报。这批样本尚未显示 Skill 提高了检出率。
 
 以下命令从仓库根目录运行，复算已保存的回答，无需调用模型。
 
