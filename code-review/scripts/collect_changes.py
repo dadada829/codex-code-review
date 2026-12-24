@@ -208,7 +208,12 @@ def prepare_worktree_diff(repo, index, records, intents):
         attrs = run_git(repo, "check-attr", "-z", "--stdin", query, data=bytes(tracked), index=index).stdout
         fields = iter(attrs.split(b"\0"))
         for path, attribute, driver in zip(fields, fields, fields):
-            if attribute == b"filter" and driver in drivers:
+            if attribute != b"filter" or driver not in drivers:
+                continue
+            # check-attr 将布尔属性和同名字符串输出为相同字节，不能据此断定驱动生效。
+            if driver in (b"set", b"unset"):
+                pending.append({"reason": "filter-ambiguous", "value": driver.decode("ascii"), **path_fields(path)})
+            else:
                 pending.append({"reason": "filter", **path_fields(path)})
     if recheck:
         run_git(repo, "-c", "core.ignoreStat=false", "update-index", "-z", "--index-info",
@@ -358,6 +363,8 @@ def local_changes(root, args, result, warnings, directory):
                                      "diff", index=index, config=options))
         if pending:
             result["unverified"] = pending
+            if any(item["reason"] == "filter-ambiguous" for item in pending):
+                warnings.append("filter 的布尔属性与同名驱动无法区分，请按 value 核对属性来源。")
             warnings.append("部分工作区路径受索引标记、过滤器或子模块边界影响。请核对 unverified，不能据此断言无改动。")
     collect_entries(result, records, args, intents, warnings)
     if local_head(root) != head:

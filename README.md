@@ -1,8 +1,8 @@
-# Codex Code Review V4.10
+# Codex Code Review V4.11
 
 用中文向 Codex 发起代码审查。它会按你指定的 Git 版本读取代码，追踪调用方和测试，按影响列出**触发条件、代码位置、实际后果和修复建议**。仅要求审查时保持只读，不改文件、不暂存，也不在远端发表评论。
 
-[快速开始](#快速开始) · [选择审查范围](#选择审查范围) · [V4.10 更新](#v410-更新) · [测试与评测](#测试与评测) · [MIT 许可证](LICENSE)
+[快速开始](#快速开始) · [选择审查范围](#选择审查范围) · [V4.11 更新](#v411-更新) · [测试与评测](#测试与评测) · [MIT 许可证](LICENSE)
 
 ## 审查结果示例
 
@@ -52,7 +52,7 @@ else
 fi
 ```
 
-**已有旧版**时，先找到当前使用的 `code-review/SKILL.md`，查看开头的 `metadata.version`。如果旧版位于 `~/.codex/skills/code-review/`，请在原位置更新，避免重复安装。先备份本地修改，再用新版 `code-review/` 目录替换旧版。V4.10 的版本字段为 `version: "4.10"`。
+**已有旧版**时，先找到当前使用的 `code-review/SKILL.md`，查看开头的 `metadata.version`。如果旧版位于 `~/.codex/skills/code-review/`，请在原位置更新，避免重复安装。先备份本地修改，再用新版 `code-review/` 目录替换旧版。V4.11 的版本字段为 `version: "4.11"`。
 
 在待审项目中新开 Codex 会话，输入一条请求即可开始。
 
@@ -93,7 +93,15 @@ python code-review/scripts/collect_changes.py --repo . --scope repository
 
 分支和标签同名时，用 `refs/heads/release`、`refs/tags/release` 等完整引用或提交 ID 指定版本。浅克隆缺少父提交时，单提交审查会报错，不能据此判断没有变更。
 
-## V4.10 更新
+## V4.11 更新
+
+| 场景 | 处理方式 |
+| --- | --- |
+| Git 布尔属性与 `set`、`unset` 过滤器驱动重名 | 仅在同名驱动可能生效时提示 `filter-ambiguous`，附带属性值供核实。收集器不会执行过滤器 |
+| 审查回答夹带额外字段、绝对路径或越界路径 | 创建裁决表和计分时都拒绝。格式合法但定位错误的相对路径仍进入定位准确率统计 |
+| 想知道更详细的提示词是否有用 | 新增 6 个跨文件用例和 2 个历史修复样本，用独立会话对比 V4.9 与 V4.10 的 `SKILL.md`，分别统计检出、误报和证据完整率。详见[对照报告](code-review-evals/paired/results/report.md) |
+
+### V4.10 更新
 
 本版修复两处 Git 边界问题，细化审查提示词和报告模板，新增 3 项自动化测试。
 
@@ -222,7 +230,7 @@ python code-review/scripts/collect_changes.py --repo . --scope staged --expect-s
 
 ## 测试与评测
 
-### 运行 V4.10 的 74 项自动化测试
+### 运行 V4.11 的 86 项自动化测试
 
 在仓库根目录执行，需要 Python 3.9+ 和支持 `--no-lazy-fetch`、`git init -b` 的 Git。
 
@@ -233,12 +241,17 @@ python -B -m unittest discover -s code-review-evals -v
 
 | 测试集 | 数量 | 检查内容 |
 | --- | ---: | --- |
-| [Skill 本体](tests/) | 42 | 在临时 Git 仓库中验证六种审查范围和 Git 边界情况，检查入口与资源链接 |
-| [评测工具](code-review-evals/test_eval.py) | 32 | 验证 8 个教学用例的行为、提示词示例、标注校验、失败处理和评分回放 |
+| [Skill 本体](tests/) | 43 | 在临时 Git 仓库中验证六种审查范围和 Git 边界情况，检查入口与资源链接 |
+| [教学用例与评分器](code-review-evals/test_eval.py) | 33 | 验证 8 个教学用例的行为、提示词示例、标注校验、失败处理和评分回放 |
+| [提示词对照](code-review-evals/test_compare.py) | 10 | 运行 6 个跨文件用例，检查历史补丁构建、证据计分、失败分母和结果回放 |
+
+### V4.9 与 V4.10 的提示词对照
+
+两个独立会话各审查 8 个暂存补丁，包括 6 个跨文件用例和 Django、Requests 各 1 个历史修复的逆向补丁。两组都检出全部 6 个预设根因，误报 0 条，证据齐全 6/6，级别与预设一致 4/6。本轮未观察到详细提示词带来检出率提升。样本少且每组只跑一次，详见[逐题结果和限制](code-review-evals/paired/results/report.md)及[复算步骤](code-review-evals/README.md#复算或重建提示词对照)。
 
 ### 复算 V4.0 的历史对照结果
 
-上述自动化测试验证脚本和评测材料的行为。**V4.10 尚未重新开展模型对照评测。** 在 [V4.0 的一次对照](code-review-evals/results/report.md)中，普通审查组和 Skill 组均检出了 8 个合成 Python 仓库中的全部 5 个预设缺陷，均无误报。这批样本尚未显示 Skill 提高了检出率。
+在 [V4.0 的一次对照](code-review-evals/results/report.md)中，普通审查组和 Skill 组均检出了 8 个合成 Python 仓库中的全部 5 个预设缺陷，均无误报。它比较的是是否使用 Skill，题目和分组与本轮不同，分数不能直接横向比较。
 
 以下命令从仓库根目录运行，复算已保存的回答，无需调用模型。
 

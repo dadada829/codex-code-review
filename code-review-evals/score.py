@@ -2,7 +2,7 @@
 import argparse
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 HERE = Path(__file__).resolve().parent
 PENDING = "待裁定"
@@ -96,18 +96,32 @@ def template(gold, reviews):
     return review_template(gold, reviews)
 
 
+def relative_file(name):
+    """只检查路径格式。定位到错误文件仍须进入定位准确率统计。"""
+    if not nonempty(name) or "\0" in name or name.endswith(("/", "\\")):
+        return False
+    path = PureWindowsPath(name)
+    return (bool(path.parts) and not path.anchor and ".." not in path.parts
+            and name.replace("\\", "/").split("/")[-1] != "."
+            and not any(PureWindowsPath(part).drive for part in path.parts))
+
+
 def review_template(gold, reviews):
     require(isinstance(reviews, dict) and reviews.keys() == gold.keys(), "审查结果编号与标注不一致")
     labels = {}
     for key, review in reviews.items():
         require(isinstance(review, dict) and review.get("status") in ("ok", "failed"), key + " 状态无效")
+        require(review.keys() == {"status", "findings", "note"}, key + " 只允许 status、findings、note 三个字段")
         require(nonempty(review.get("note")), key + " 缺少检查说明")
         findings = review.get("findings")
         require(isinstance(findings, list), key + " 缺少 findings 数组")
         require(review["status"] == "ok" or not findings, key + " 失败时请保留说明，清空 findings")
-        for item in findings:
-            require(isinstance(item, dict) and nonempty(item.get("file")) and nonempty(item.get("reason")),
-                    key + " 缺少文件或依据")
+        for number, item in enumerate(findings, 1):
+            where = f"{key} 第 {number} 条发现"
+            require(isinstance(item, dict) and item.keys() == {"file", "line", "level", "reason"},
+                    where + " 必须且只能包含 file、line、level、reason")
+            require(relative_file(item["file"]), where + " file 应为仓库相对文件名，不能含 .. 路径段")
+            require(nonempty(item["reason"]), where + " 缺少依据")
             require(type(item.get("line")) is int and item["line"] > 0, key + " 行号无效")
             require(item.get("level") in LEVELS, key + " 级别无效")
         labels[key] = [PENDING] * len(findings)

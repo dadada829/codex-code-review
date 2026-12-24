@@ -37,10 +37,10 @@ def prepare(out):
     print(f"已生成 {len(gold)} 个仓库及 prompt.md，位置为 {out.resolve()}")
 
 
-def build_repositories(out, ids):
+def build_repositories(out, ids, cases=None):
     shutil.copyfile(HERE / "prompt.md", out / "prompt.md")
     for key in ids:
-        src = HERE / "cases" / key
+        src = (cases or HERE / "cases") / key
         repo = out / key
         repo.mkdir()
         git(repo, "init", "-q")

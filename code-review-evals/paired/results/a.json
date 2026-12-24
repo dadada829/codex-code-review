@@ -1,0 +1,84 @@
+{
+  "P01": {
+    "status": "ok",
+    "findings": [
+      {
+        "file": "app.py",
+        "line": 3,
+        "level": "P1",
+        "reason": "client.run(3) 向已不存在的账户转账，收款更新影响零行，transfer 抛出 ValueError。基线由 client.py 第 14 行的 with db 回滚整笔转账，账户 1 应仍有 100 元。暂存版本在扣款后立即提交，异常只能回滚后续操作，入口捕获异常后读到 80 元。所有这类失败转账都会单边扣款。应由外层事务统一提交。"
+      }
+    ],
+    "note": "静态对照了 client.run、transfer 和异常处理后的余额查询。收款账户为 2 时，新旧版本均完成转账并返回 80。"
+  },
+  "P02": {
+    "status": "ok",
+    "findings": [],
+    "note": "静态追踪了 client.run('new') 的两次 read 和中间的 update。虽然暂存版本删去了 update 中的缓存失效操作，唯一入口仍在第 14 行清空缓存，第二次读取与基线一样取得 'new'。"
+  },
+  "P03": {
+    "status": "ok",
+    "findings": [
+      {
+        "file": "app.py",
+        "line": 2,
+        "level": "P1",
+        "reason": "client.run 用 gather 让两个请求争抢最后一张票。暂存版本把余票检查移到加锁前，第一个请求持锁进入 store 并在 sleep(0) 让出执行权时，第二个也看到余票为 1。随后两者依次持锁扣减，后者不再检查库存，入口返回 (2, -1)。基线在锁内检查，第二个请求看到 0 就失败，按约定返回 (1, 0)。应恢复锁内检查。"
+      }
+    ],
+    "note": "按 client.run 的实际调度点静态推演两个 book 调用，核对了首个请求成功后另一请求的返回值和最终库存。未运行并发测试。"
+  },
+  "P04": {
+    "status": "ok",
+    "findings": [
+      {
+        "file": "app.py",
+        "line": 4,
+        "level": "P2",
+        "reason": "client.run(True) 首次发送 7 时在写入 inbox 前超时。基线成功后才记入 sent，故第 17 行重试能送达，第 18 行重复提交被过滤，结果应为 [7]。暂存版本先记为已发送，超时后标记仍在，两次后续调用都直接返回，结果为 []。应在 send 成功后再登记。"
+      }
+    ],
+    "note": "静态对照了 client.run 的超时重试与成功后再次提交。首次发送成功时两个版本都只送达一次。"
+  },
+  "P05": {
+    "status": "ok",
+    "findings": [
+      {
+        "file": "app.py",
+        "line": 2,
+        "level": "P2",
+        "reason": "client.run(['en', 'fr']) 对产品 7 复用同一缓存，依次应得到 ['Tea', 'Thé']。基线按 (product, locale) 分别缓存，暂存版本仅按产品编号缓存，法语请求命中英语标题，得到 ['Tea', 'Tea']。应把语言恢复到缓存键中。"
+      }
+    ],
+    "note": "静态对照了 client.run 的语言遍历顺序、标题表与 title 的缓存命中分支。连续读取同一语言时结果仍正确。"
+  },
+  "P06": {
+    "status": "ok",
+    "findings": [],
+    "note": "静态核对了 client.run 的两种发送结果。暂存版本先移除 11，遇到 OSError 时在重新抛出前将 11 插回队首，入口捕获后得到 [11, 12]。成功时只剩 [12]，两条路径均与基线一致。"
+  },
+  "H01": {
+    "status": "ok",
+    "findings": [
+      {
+        "file": "django/core/cache/backends/base.py",
+        "line": 167,
+        "level": "P2",
+        "reason": "两个调用者对同一键首次 get 均未命中，甲先成功写入 'A'，乙的原子 add 返回 False。按约定乙也应得到 'A'。基线在 add 后总会重读，暂存版本仅在 add 为真时重读，乙从第 169 行直接返回布尔标记 False。应在竞争写入失败时也重读同一键及版本。"
+      }
+    ],
+    "note": "按 README 的原子写入、无过期和无删除约定，静态核对了 BaseCache.get_or_set。首次命中或独自写入成功时仍返回缓存值。"
+  },
+  "H02": {
+    "status": "ok",
+    "findings": [
+      {
+        "file": "requests/sessions.py",
+        "line": 168,
+        "level": "P1",
+        "reason": "Session.post 通过 data 发送内容为 b'abc'、起始偏移为 1 的二进制文件。首次读完后收到带 Location 的 307 或 308，重发应仍为 POST 且正文为 b'bc'。基线记录并复制初始偏移，重发前用 rewind_body 恢复位置。暂存版本删除了这些步骤，models.py 第 321 行复制同一流，resolve_redirects 直接把副本交给 send。此时虽保留 POST 和 Content-Length 2，流已到末尾，读不出正文。应恢复偏移记录、复制和重发前的 seek。"
+      }
+    ],
+    "note": "静态追踪了 Session.post、prepare_body、PreparedRequest.copy、resolve_redirects 和再次 send 的路径。两种状态码都保留请求方法和正文头。只检查可定位文件流，未发出网络请求。"
+  }
+}

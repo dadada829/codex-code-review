@@ -1,0 +1,98 @@
+{
+  "P01": {
+    "bugs": [
+      {
+        "file": "app.py",
+        "id": "partial",
+        "level": "P2",
+        "lines": [
+          3
+        ],
+        "reason": "收款方不存在时，提前提交使外层回滚无法恢复付款方的 20 元。"
+      }
+    ]
+  },
+  "P02": {
+    "bugs": []
+  },
+  "P03": {
+    "bugs": [
+      {
+        "file": "app.py",
+        "id": "oversell",
+        "level": "P1",
+        "lines": [
+          2,
+          4,
+          6
+        ],
+        "reason": "第一个任务在锁内让出执行权，第二个在锁外读到 1，进入锁后未重新检查，造成超卖。"
+      }
+    ]
+  },
+  "P04": {
+    "bugs": [
+      {
+        "file": "app.py",
+        "id": "lost",
+        "level": "P2",
+        "lines": [
+          4,
+          5
+        ],
+        "reason": "超时前已登记成功，重试因编号已存在而跳过，通知丢失。"
+      }
+    ]
+  },
+  "P05": {
+    "bugs": [
+      {
+        "file": "app.py",
+        "id": "locale",
+        "level": "P2",
+        "lines": [
+          2
+        ],
+        "reason": "同一产品跨语言复用缓存，第二次查询返回第一次的语言。"
+      }
+    ]
+  },
+  "P06": {
+    "bugs": []
+  },
+  "H01": {
+    "bugs": [
+      {
+        "id": "race",
+        "file": "django/core/cache/backends/base.py",
+        "lines": [
+          166,
+          167,
+          168,
+          169
+        ],
+        "level": "P2",
+        "reason": "首次读缺失后另一调用先写入，add 返回 False，函数直接返回失败标记，未取到胜者写入的值。"
+      }
+    ]
+  },
+  "H02": {
+    "bugs": [
+      {
+        "id": "stream",
+        "file": "requests/sessions.py",
+        "lines": [
+          165,
+          166,
+          167,
+          168,
+          169,
+          170,
+          171
+        ],
+        "level": "P2",
+        "reason": "首次 POST 消费流后 307/308 保留了正文对象，复制和重发链路未恢复起始偏移，重发时正文缺失。"
+      }
+    ]
+  }
+}

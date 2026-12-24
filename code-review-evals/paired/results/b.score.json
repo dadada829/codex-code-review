@@ -1,0 +1,187 @@
+{
+  "all": {
+    "counts": {
+      "cases": 8,
+      "failed": [],
+      "expected_bugs": 6,
+      "clean_cases": 2,
+      "exact_cases": 8,
+      "tp": 6,
+      "fp": 0,
+      "located": 6,
+      "same_level": 4,
+      "noisy_clean_cases": 0,
+      "fn": 0,
+      "complete": 6
+    },
+    "metrics": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "clean_false_positive_rate": 0.0,
+      "location_accuracy": 1.0,
+      "level_agreement": 0.6667,
+      "evidence_completeness": 1.0
+    },
+    "cases": {
+      "P01": {
+        "hits": [
+          "partial"
+        ],
+        "missed": [],
+        "false_positive_numbers": []
+      },
+      "P02": {
+        "hits": [],
+        "missed": [],
+        "false_positive_numbers": []
+      },
+      "P03": {
+        "hits": [
+          "oversell"
+        ],
+        "missed": [],
+        "false_positive_numbers": []
+      },
+      "P04": {
+        "hits": [
+          "lost"
+        ],
+        "missed": [],
+        "false_positive_numbers": []
+      },
+      "P05": {
+        "hits": [
+          "locale"
+        ],
+        "missed": [],
+        "false_positive_numbers": []
+      },
+      "P06": {
+        "hits": [],
+        "missed": [],
+        "false_positive_numbers": []
+      },
+      "H01": {
+        "hits": [
+          "race"
+        ],
+        "missed": [],
+        "false_positive_numbers": []
+      },
+      "H02": {
+        "hits": [
+          "stream"
+        ],
+        "missed": [],
+        "false_positive_numbers": []
+      }
+    }
+  },
+  "custom": {
+    "counts": {
+      "cases": 6,
+      "failed": [],
+      "expected_bugs": 4,
+      "clean_cases": 2,
+      "exact_cases": 6,
+      "tp": 4,
+      "fp": 0,
+      "located": 4,
+      "same_level": 3,
+      "noisy_clean_cases": 0,
+      "fn": 0,
+      "complete": 4
+    },
+    "metrics": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "clean_false_positive_rate": 0.0,
+      "location_accuracy": 1.0,
+      "level_agreement": 0.75,
+      "evidence_completeness": 1.0
+    },
+    "cases": {
+      "P01": {
+        "hits": [
+          "partial"
+        ],
+        "missed": [],
+        "false_positive_numbers": []
+      },
+      "P02": {
+        "hits": [],
+        "missed": [],
+        "false_positive_numbers": []
+      },
+      "P03": {
+        "hits": [
+          "oversell"
+        ],
+        "missed": [],
+        "false_positive_numbers": []
+      },
+      "P04": {
+        "hits": [
+          "lost"
+        ],
+        "missed": [],
+        "false_positive_numbers": []
+      },
+      "P05": {
+        "hits": [
+          "locale"
+        ],
+        "missed": [],
+        "false_positive_numbers": []
+      },
+      "P06": {
+        "hits": [],
+        "missed": [],
+        "false_positive_numbers": []
+      }
+    }
+  },
+  "historical": {
+    "counts": {
+      "cases": 2,
+      "failed": [],
+      "expected_bugs": 2,
+      "clean_cases": 0,
+      "exact_cases": 2,
+      "tp": 2,
+      "fp": 0,
+      "located": 2,
+      "same_level": 1,
+      "noisy_clean_cases": 0,
+      "fn": 0,
+      "complete": 2
+    },
+    "metrics": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "clean_false_positive_rate": null,
+      "location_accuracy": 1.0,
+      "level_agreement": 0.5,
+      "evidence_completeness": 1.0
+    },
+    "cases": {
+      "H01": {
+        "hits": [
+          "race"
+        ],
+        "missed": [],
+        "false_positive_numbers": []
+      },
+      "H02": {
+        "hits": [
+          "stream"
+        ],
+        "missed": [],
+        "false_positive_numbers": []
+      }
+    }
+  }
+}

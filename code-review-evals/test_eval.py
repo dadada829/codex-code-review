@@ -209,6 +209,24 @@ class RubricValidation(unittest.TestCase):
         self.gold = load(ROOT / "rubric.json")
         self.raw = {key: {"status": "ok", "findings": [], "note": "已检查"} for key in self.gold}
 
+    def test_review_schema_and_repo_paths(self):
+        finding = {"file": "src/wrong.py", "line": 100, "reason": "定位不匹配", "level": "P2"}
+        self.raw["C01"]["findings"] = [finding]
+        draft = template(self.gold, self.raw)
+        draft["labels"]["C01"] = [self.gold["C01"]["bugs"][0]["id"]]
+        self.assertEqual(score(self.gold, self.raw, draft)["counts"]["located"], 0)
+        for change in [{"severity": "P0"}, *({"file": p} for p in (
+                "../a", "src/../a", r"src\..\a", "C:/a", r"C:\a", "C:a", "/a", r"\\host\dir\a",
+                ".", "dir/.", "dir/", "./C:/a", "a\0b"))]:
+            self.raw["C01"]["findings"] = [{**finding, **change}]
+            with self.subTest(change=change):
+                for action in (lambda: template(self.gold, self.raw), lambda: score(self.gold, self.raw, {})):
+                    with self.assertRaisesRegex(ValueError, "C01"):
+                        action()
+        self.raw["C01"] = {**self.raw["C01"], "findings": [], "extra": []}
+        with self.assertRaisesRegex(ValueError, "C01"):
+            template(self.gold, self.raw)
+
     def test_invalid_rubric_rejected_before_marking_and_scoring(self):
         bugs = self.gold["C03"]["bugs"]
         original = bugs[0]

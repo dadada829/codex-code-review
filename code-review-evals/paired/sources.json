@@ -1,0 +1,38 @@
+{
+  "H01": {
+    "project": "django/django",
+    "fixed": "96ec67a7cf89a136e793305343c5bba8521cdb47",
+    "parent": "b4250ea04a88f6c4fdf84dc8624baa1cf3e0f568",
+    "blobs": {
+      "96ec67a7cf89a136e793305343c5bba8521cdb47": {
+        "django/core/cache/backends/base.py": "12351c5bcd5edf47c6e92e11631cbb7f7013292d"
+      },
+      "b4250ea04a88f6c4fdf84dc8624baa1cf3e0f568": {
+        "django/core/cache/backends/base.py": "75a131ac3a0744fc413e0074767d393815a0234c"
+      }
+    },
+    "contract": "只审查 BaseCache.get_or_set 的返回语义。调用方可并发使用同一个键，期望返回已存在或新存入的值。add 原子地写入不存在的键并返回布尔成功标记。默认值非空，缓存可用，期间无过期和删除。以本约定为准。"
+  },
+  "H02": {
+    "project": "psf/requests",
+    "fixed": "40402cd0dd044b640b984d25233e1095fae9ec16",
+    "parent": "9deb603dc34e0b5191da688185fd189f36c7dda5",
+    "blobs": {
+      "40402cd0dd044b640b984d25233e1095fae9ec16": {
+        "requests/compat.py": "f88e600d23958470d9e263014ae4a81f67eab37a",
+        "requests/exceptions.py": "0658e7ec5099072633767b69e646b6827094ab12",
+        "requests/models.py": "eac7c7d5e86114b88560b1b978360472ad57f008",
+        "requests/sessions.py": "7983282a6de0700b7e42e687196497b18c8c6b71",
+        "requests/utils.py": "5a2ec34db109817994883e29873f01d78455d391"
+      },
+      "9deb603dc34e0b5191da688185fd189f36c7dda5": {
+        "requests/compat.py": "eb6530d6a0e8a033d1ef1e70261aac471988fd9e",
+        "requests/exceptions.py": "b89e0cc629364a4bee82d02243fbbd77885499a9",
+        "requests/models.py": "ba79172184029054e735e9b3054230cb2cc861ee",
+        "requests/sessions.py": "971575b2a0f8bf8f9eebc826535a4e27af878c74",
+        "requests/utils.py": "227f7c4bf4def18fd9399f4e997e2bd00c8dbc64"
+      }
+    },
+    "contract": "只审查 POST 使用可定位的二进制文件流，在 307 或 308 重定向时再次发送的行为。重发应保留请求方法与原始正文。文件流的 tell 返回整数并支持 seek，依赖按该历史版本正常安装。不考查认证、代理或不可定位的流。"
+  }
+}

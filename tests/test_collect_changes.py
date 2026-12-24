@@ -442,6 +442,25 @@ class CollectorTests(unittest.TestCase):
                 self.assertEqual([item["path"] for item in report["changes"]], ["actual.txt", "app.py"])
                 self.assertFalse((self.repo / "marker").exists())
 
+    def test_boolean_filter_attributes_can_collide_with_driver_names(self):
+        self.commit()
+        self.commit("a.txt")
+        self.commit("b.txt")
+        self.commit("c.txt")
+        self.commit("d.txt")
+        self.commit(".gitattributes", "a.txt filter\nb.txt -filter\nc.txt filter=set\nd.txt filter=unset\n")
+        self.assertNotIn("unverified", self.collect("all"))
+        for name in ("set", "unset"):
+            self.git("config", f"filter.{name}.clean", "echo ran >marker && cat")
+        for scope in ("all", "unstaged"):
+            report = self.collect(scope)
+            self.assertEqual(report["unverified"], [
+                {"reason": "filter-ambiguous", "path": path, "value": value}
+                for path, value in (("a.txt", "set"), ("b.txt", "unset"),
+                                    ("c.txt", "set"), ("d.txt", "unset"))])
+            self.assertTrue(report["warnings"])
+            self.assertFalse((self.repo / "marker").exists())
+
     def test_optional_filter_without_command_needs_no_warning(self):
         self.commit()
         self.commit(".gitattributes", "app.py filter=demo\n")

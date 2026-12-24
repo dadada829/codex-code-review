@@ -1,8 +1,27 @@
 # 给 Code Review Skill 写测试
 
-用一份业务约定、一段改动和独立保存的标准答案，检查模型能否认出具体错误，同时放过正确改动。先看 [本轮对照报告](results/report.md)。每组包含 8 个小仓库，只审暂存区。
+用一份业务约定、一段改动和独立保存的标准答案，检查模型能否认出具体错误，同时放过正确改动。这里有两套独立的题库。[V4.0 教学题](results/report.md)比较普通审查和 Skill 审查，[V4.11 提示词对照](paired/results/report.md)比较两版 `SKILL.md`。
 
-## 先动手改一个用例
+## 复算或重建提示词对照
+
+在 `code-review-evals` 下运行。复算只需要 Python 3.9+，无需网络或再次调用模型。
+
+```sh
+python compare.py score paired/results/a.json paired/results/a.marks.json
+python compare.py score paired/results/b.json paired/results/b.marks.json
+```
+
+重新准备样本时，在本项目的完整 Git 克隆中使用以下命令。`../sources/H01` 和 `../sources/H02` 是各自项目的本地 Git 克隆，需要包含[来源清单](paired/sources.json)指定的修复提交和父提交。也可离线提供 `题号/提交哈希/原仓库相对路径` 下的原始文件。生成器核对 Git 对象 ID，不执行第三方项目代码。
+
+```sh
+python compare.py prepare ../sources ../run
+```
+
+1. 使用尚不存在的输出目录。核对生成的 `manifest.json` 和[本轮清单](paired/results/manifest.json)。要复现本轮，请使用发布本报告时的仓库版本，保留两个历史提交。清单含基线树、暂存树和按 LF 计算的文件摘要。
+2. 给两个无上下文的独立会话分别提供 `../run/a/code-review` 和 `../run/b/code-review`，都只读 `../run/inputs`，按其中的 `prompt.md` 依次静态审查 P01 至 P06、H01、H02。要求使用各自目录指定的 Skill，禁止执行样本代码、联网或读取其他文件。分别保存首次原始回答。
+3. 执行 `python compare.py init ../run/a.json ../run/a.marks.json`。按[裁决规则](paired/grading.md)填写每条发现的根因 ID 或 `null`，再依次填写四个证据分。执行 `python compare.py score ../run/a.json ../run/a.marks.json`，对 b 组重复这两步。得分按全部、自编、历史三个范围输出。
+
+## 先动手改一个教学用例
 
 打开 [C05 业务约定](cases/C05/contract.md)、[原实现](cases/C05/before.py) 和 [待审实现](cases/C05/staged.py)。商品汇总原来累加数量并按首次出现排序。新代码改了两个地方。怎样证明它们是两个独立的问题？
 
@@ -26,9 +45,9 @@
 | [prompt.md](prompt.md) | 两组共用的审查任务和返回格式 |
 | [rubric.json](rubric.json)、[grading.md](grading.md) | 评分人持有的参考答案和评分约定 |
 | [score.py](score.py) | 创建裁决表、校验填写情况、汇总分数 |
-| `results/` | 本轮两组回答、根因匹配记录、得分和结论 |
+| `results/` | V4.0 两组回答、根因匹配记录、得分和结论 |
 
-## 三分钟复算现有结果
+## 复算 V4.0 的教学题结果
 
 在解压后的 `code-review-evals` 目录打开终端。以下命令使用 Python 3.9+ 标准库，运行完整测试和生成仓库需要 Git。只复算已保存的回答不会调用模型。
 
@@ -44,7 +63,7 @@ python score.py --replay skill
 
 其中 9 项测试执行 8 个教学用例。C03 既检查迭代器行为，也通过真实的 `client.run()` 核对前后版本。其余测试检查样本生成、评分器和本轮记录。测试全部通过表示评测材料能工作，模型表现要看两份分数。
 
-## 重新发起一次审查
+## 重新发起一次教学题审查
 
 V4.10 的 [prompt.md](prompt.md) 细化了审查步骤和输出要求。示例中的 R01 至 R03 只演示 JSON 格式。新一轮的两组应使用完全相同的提示词，并在同一轮内比较。若要单独衡量提示词的影响，固定 Skill 和其他设置，只更换提示词。
 
