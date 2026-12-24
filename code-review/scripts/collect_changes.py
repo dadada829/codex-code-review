@@ -67,7 +67,8 @@ def git_environment():
 
 def run_git(repo, *args, data=b"", index=None, config=None):
     """保留路径中的空白和 NUL 分隔符。提交说明可能使用非 UTF-8 编码。"""
-    env = {**git_environment(), "LC_ALL": "C"}
+    # --no-replace-objects 无法屏蔽 info/grafts 对相对版本和共同祖先的影响。
+    env = {**git_environment(), "LC_ALL": "C", "GIT_GRAFT_FILE": os.devnull}
     # 分开传键和值，避免 -c 在过滤器名称中的第一个等号处截断配置键。
     if config:
         env["GIT_CONFIG_COUNT"] = str(len(config))
@@ -79,7 +80,7 @@ def run_git(repo, *args, data=b"", index=None, config=None):
         args = ("-c", "core.splitIndex=false", "-c", "core.hooksPath=" + os.devnull, *args)
     return subprocess.run(
         ["git", "--no-optional-locks", "--no-replace-objects", "--no-lazy-fetch",
-         "-c", "core.fsmonitor=false", "-C", str(repo), *args],
+         "-c", "core.fsmonitor=false", "-c", "advice.graftFileDeprecated=false", "-C", str(repo), *args],
         input=data, capture_output=True, check=True, env=env,
     )
 
@@ -201,10 +202,13 @@ def prepare_worktree_diff(repo, index, records, intents):
         if tag == b"H" and path not in intents:
             recheck.extend(record[2:] + b"\0")
     if tracked:
-        attrs = run_git(repo, "check-attr", "-z", "--stdin", "filter", data=bytes(tracked), index=index).stdout
+        # 单查 filter 时，Git 用 unspecified 同时表示缺省值和同名驱动。
+        # 仅遇到该驱动时才列出全部已设置属性，避免返回每个路径的其他属性。
+        query = "--all" if b"unspecified" in drivers else "filter"
+        attrs = run_git(repo, "check-attr", "-z", "--stdin", query, data=bytes(tracked), index=index).stdout
         fields = iter(attrs.split(b"\0"))
-        for path, _, driver in zip(fields, fields, fields):
-            if driver in drivers:
+        for path, attribute, driver in zip(fields, fields, fields):
+            if attribute == b"filter" and driver in drivers:
                 pending.append({"reason": "filter", **path_fields(path)})
     if recheck:
         run_git(repo, "-c", "core.ignoreStat=false", "update-index", "-z", "--index-info",

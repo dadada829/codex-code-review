@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import prepare
-from score import calculate, load, replay, review_template, score, template
+from score import calculate, load, replay, review_template, score, template, unique_keys
 
 ROOT = Path(__file__).resolve().parent
 
@@ -162,6 +162,7 @@ class DatasetIntegrity(unittest.TestCase):
             out = root / "fixtures"
             with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(config.parent)}):
                 prepare.prepare(out)
+            self.assertEqual((out / "prompt.md").read_bytes(), (ROOT / "prompt.md").read_bytes())
             env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
             env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
             for name, src in [("README.md", "contract.md"), ("client.py", "client.py")]:
@@ -291,11 +292,27 @@ class Scoring(unittest.TestCase):
         self.assertEqual(result["counts"]["exact_cases"], 7)
         self.assertEqual(result["counts"]["failed"], ["C02"])
 
-    def test_failed_example_in_prompt(self):
+    def prompt_example(self):
         prompt = (ROOT / "prompt.md").read_text("utf-8")
         _, fence, block = prompt.partition("```json")
-        self.assertTrue(fence, "提示词缺少可供评分器验证的失败示例")
-        example = json.loads(block.partition("```")[0])
+        self.assertTrue(fence, "提示词缺少完整的 JSON 示例")
+        return json.loads(block.partition("```")[0], object_pairs_hook=unique_keys)
+
+    def test_prompt_example_can_be_scored(self):
+        reviews = self.prompt_example()
+        gold = {"R01": {"bugs": [{"id": "early-return", "file": "export.py", "lines": [18], "level": "P2"}]},
+                "R02": {"bugs": []}, "R03": {"bugs": []}}
+        marks = review_template(gold, reviews)
+        marks["labels"]["R01"] = ["early-return"]
+        result = calculate(gold, reviews, marks)
+        self.assertEqual(result["counts"]["failed"], ["R03"])
+        self.assertEqual(result["counts"]["exact_cases"], 2)
+        self.assertEqual(result["counts"]["located"], 1)
+        self.assertEqual(result["counts"]["same_level"], 1)
+        self.assertIsNone(result["metrics"])
+
+    def test_failed_example_in_prompt(self):
+        example = self.prompt_example()["R03"]
         self.assertEqual(example["status"], "failed")
         self.raw["C03"] = example
         self.marks["labels"]["C03"] = []

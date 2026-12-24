@@ -295,6 +295,27 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(change["changes"], [{"layer": "commit", "status": "A", "path": "next.py"}])
         self.assertEqual(self.collect("branch", "--base", first)["merge_base"], first)
 
+    def test_grafts_do_not_change_branch_base_or_relative_revisions(self):
+        first = self.commit()
+        self.git("checkout", "-qb", "topic")
+        topic = self.commit("topic.py")
+        self.git("checkout", "-q", "main")
+        main = self.commit("main.py")
+        grafts = self.repo / ".git/info/grafts"
+        grafts.parent.mkdir(exist_ok=True)
+        fake = f"{main} {topic}\n".encode("ascii")
+        grafts.write_bytes(fake)
+        with self.subTest(scope="branch"):
+            result = self.collect("branch", "--base", "main", "--head", "topic")
+            self.assertEqual(result["merge_base"], first)
+            self.assertEqual(result["changes"], [{"layer": "branch", "status": "A", "path": "topic.py"}])
+        for scope, revision in (("repository", "HEAD^"), ("commit", "HEAD~1")):
+            with self.subTest(scope=scope):
+                result = self.collect(scope, "--head", revision)
+                self.assertEqual(result["head"], first)
+                self.assertEqual([item["path"] for item in result["changes"]], ["app.py"])
+        self.assertEqual(grafts.read_bytes(), fake)
+
     def test_partial_clone_does_not_download_tree(self):
         self.commit()
         self.git("config", "uploadpack.allowFilter", "true")
@@ -405,6 +426,21 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(report["changes"], [{"layer": "unstaged", "status": "A", "path": "new.py"}])
         self.assertEqual(report["intent_to_add"], [{"path": "new.py"}])
         self.assertEqual(report["index_entries"], [])
+
+    def test_filter_named_unspecified_only_matches_explicit_attributes(self):
+        self.commit()
+        self.commit("reset.txt")
+        self.commit("actual.txt")
+        self.commit(".gitattributes", "app.py diff=unspecified\n*.txt filter=unspecified\nreset.txt !filter\n")
+        self.git("config", "filter.unspecified.clean", "echo ran >marker && cat")
+        (self.repo / "app.py").write_bytes(b"ordinary change\n")
+        (self.repo / "actual.txt").write_bytes(b"filtered change\n")
+        for scope in ("all", "unstaged"):
+            with self.subTest(scope=scope):
+                report = self.collect(scope)
+                self.assertEqual(report["unverified"], [{"reason": "filter", "path": "actual.txt"}])
+                self.assertEqual([item["path"] for item in report["changes"]], ["actual.txt", "app.py"])
+                self.assertFalse((self.repo / "marker").exists())
 
     def test_optional_filter_without_command_needs_no_warning(self):
         self.commit()

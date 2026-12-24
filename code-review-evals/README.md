@@ -46,7 +46,9 @@ python score.py --replay skill
 
 ## 重新发起一次审查
 
-V4.7 在生成仓库、创建裁决表和评分前，都会检查 `cases/` 中的目录名与 `rubric.json` 中的编号是否完全一致。即使原回答和标注同时漏掉同一题，评分也会停止并给出缺失的编号。所有题目都必须有 `before.py`、`staged.py` 和 `contract.md`，包括没有预设缺陷的题目。另按 `required_files.json` 要求 C03 提供 `client.py`，C01 和 C02 各提供 `worktree.py`。
+V4.10 的 [prompt.md](prompt.md) 细化了审查步骤和输出要求。示例中的 R01 至 R03 只演示 JSON 格式。新一轮的两组应使用完全相同的提示词，并在同一轮内比较。若要单独衡量提示词的影响，固定 Skill 和其他设置，只更换提示词。
+
+在生成仓库、创建裁决表和评分前，工具会检查 `cases/` 中的目录名与 `rubric.json` 中的编号是否完全一致。即使原回答和标注同时漏掉同一题，评分也会停止并给出缺失的编号。所有题目都必须有 `before.py`、`staged.py` 和 `contract.md`，包括没有预设缺陷的题目。另按 `required_files.json` 要求 C03 提供 `client.py`，C01 和 C02 各提供 `worktree.py`。
 
 生成器隔离用户级忽略规则和属性文件。它会在临时目录中显式暂存样本文件，逐个核对基线和暂存内容，全部成功后才生成目标目录。若中途失败，修复原因后可用原路径重试。
 
