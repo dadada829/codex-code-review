@@ -150,14 +150,27 @@ def snapshot_files(repo, head):
 
 def filter_settings(repo, *context):
     """从实际执行命令的 Git 环境读取过滤器，兼容按 gitdir 条件载入的配置。"""
-    keys = run_git(repo, *context, "config", "--null", "--list", "--name-only").stdout.split(b"\0")
-    drivers = {key[7:].rsplit(b".", 1)[0] for key in keys
-               if key.startswith(b"filter.") and key.endswith((b".clean", b".process", b".required"))}
+    data = run_git(repo, *context, "config", "--null", "--list").stdout
+    settings = {}
+    for record in data.split(b"\0"):
+        key, _, value = record.partition(b"\n")
+        match = re.fullmatch(rb"filter\.(.*)\.(clean|process|required)", key)
+        if match:
+            driver, setting = match.groups()
+            settings.setdefault(driver, {})[setting] = value
+    drivers = set()
     options = {}
-    for driver in sorted(drivers):
+    for driver, values in sorted(settings.items()):
         name = driver.decode("utf-8")
+        # 始终隔离已配置的过滤器。仅在命令生效或 Git 要求过滤成功时提示核实。
         for setting, value in (("clean", ""), ("process", ""), ("required", "false")):
             options[f"filter.{name}.{setting}"] = value
+        if values.get(b"clean") or values.get(b"process"):
+            drivers.add(driver)
+        elif b"required" in values:
+            required = git(repo, *context, "config", "--type=bool", "--get", f"filter.{name}.required")
+            if required.strip() == "true":
+                drivers.add(driver)
     return drivers, options
 
 

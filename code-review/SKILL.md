@@ -2,7 +2,7 @@
 name: code-review
 description: 用户要求审查整个仓库、检查本地改动、Review 提交、分支或 PR 时使用。全仓库审查覆盖现有缺陷，变更审查聚焦新引入或扩大的问题。单纯解释代码或实现功能时跳过。
 metadata:
-  version: "4.8"
+  version: "4.9"
 ---
 
 # 代码审查
@@ -59,7 +59,7 @@ python "SKILL_DIR/scripts/collect_changes.py" --repo "REPO" --scope staged --exp
 先核对 `warnings` 和 `unverified`。只有变更清单为空且请求范围内没有未核实项时，才能报告没有变更。对 `all` 和 `unstaged` 按 `reason` 处理工作区路径。
 
 - `assume-unchanged` 或 `skip-worktree` 可能隐藏修改。直接对照索引与磁盘内容，保留索引标记。稀疏检出未展开的路径不能直接判为删除。
-- `filter` 表示已禁用外部过滤器，包括只配置了 `required` 的情况。原始字节差异可能仅是格式转换，例如 LFS 指针与实际文件。不要为核实差异运行过滤器。区分原始内容变化和可提交的变化。
+- `filter` 表示收集器已临时禁用生效的 `clean` 或 `process` 命令，或该驱动要求 `required=true`。没有生效命令且 `required=false` 时无需额外核实。原始字节差异可能仅是格式转换，例如 LFS 指针与实际文件。不要为核实差异运行过滤器。区分原始内容变化和可提交的变化。
 - `submodule-worktree` 表示只检查子模块指针，未进入子模块检查内部改动。
 - `nested-repository` 表示 `all` 只列出了未跟踪的嵌套仓库目录。说明内部文件尚未检查，跳过该目录的普通文件读取步骤。用户要求包含它时，按独立仓库另行收集。
 

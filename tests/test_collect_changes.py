@@ -406,6 +406,39 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(report["intent_to_add"], [{"path": "new.py"}])
         self.assertEqual(report["index_entries"], [])
 
+    def test_optional_filter_without_command_needs_no_warning(self):
+        self.commit()
+        self.commit(".gitattributes", "app.py filter=demo\n")
+        self.git("config", "filter.demo.required", "false")
+        for scope in ("all", "unstaged"):
+            with self.subTest(scope=scope):
+                report = self.collect(scope)
+                self.assertEqual(report["changes"], [])
+                self.assertNotIn("unverified", report)
+                self.assertNotIn("warnings", report)
+        (self.repo / "app.py").write_bytes(b"changed\n")
+        report = self.collect("all")
+        self.assertEqual(report["changes"], [{"layer": "unstaged", "status": "M", "path": "app.py"}])
+        self.assertNotIn("unverified", report)
+
+    def test_filter_uses_effective_commands_and_required_value(self):
+        self.commit()
+        self.commit(".gitattributes", "app.py filter=demo\n")
+        self.git("config", "filter.demo.required", "yes")
+        self.git("config", "--add", "filter.demo.required", "off")
+        self.git("config", "filter.demo.clean", "echo ran >marker && cat")
+        (self.repo / "app.py").write_bytes(b"changed\n")
+        pending = [{"reason": "filter", "path": "app.py"}]
+        self.assertEqual(self.collect("all")["unverified"], pending)
+        self.git("config", "--add", "filter.demo.clean", "")
+        self.assertNotIn("unverified", self.collect("unstaged"))
+        self.git("config", "filter.demo.process", "echo ran >marker && exit 1")
+        self.assertEqual(self.collect("unstaged")["unverified"], pending)
+        self.assertFalse((self.repo / "marker").exists())
+        self.git("config", "filter.demo.process", "")
+        self.git("config", "--add", "filter.demo.required", "on")
+        self.assertEqual(self.collect("all")["unverified"], pending)
+
     def test_required_filter_without_command(self):
         self.commit()
         self.commit("other.py")
