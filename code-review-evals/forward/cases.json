@@ -1,0 +1,115 @@
+{
+  "R01": {
+    "project": "pluggy",
+    "commit": "85db9956e0fc5693d8c40847901f0022ca279852",
+    "parent": "c7d1880c0a37358e3c60c514226ef0b27f7e47b0",
+    "tree": "19cbe91f816531921801cf6b1d8f3c40d3f68891",
+    "base_tree": "78c1921b6dbb95313a55b2174dd66b615cc4ea5c",
+    "control": "遍历属性和注册钩子分别使用独立变量，specname 的优先级、回退及返回的插件名均保持不变。",
+    "bugs": []
+  },
+  "R02": {
+    "project": "humanize",
+    "commit": "fb61d5aae902e4526cd733a90d7a96ecded11b0e",
+    "parent": "fd230cf1c51ae28a2c74ac3c62be2183d26b4c6a",
+    "tree": "4b3afe35b50f25eefa1e1cc71af15976a0c9f1f1",
+    "base_tree": "dea513747a2dcd757e21bbb5728cec19ff2c40e7",
+    "repair": "11e62eeedb8990298c3612af82376dc2344d24f8",
+    "bugs": [
+      {
+        "id": "bytes-format",
+        "file": "src/humanize/filesize.py",
+        "lines": [
+          94,
+          97
+        ],
+        "level": "P3",
+        "reason": "小于进位阈值时浮点数直接插值，1.123456789 从 1 Bytes 变为 1.123456789 Bytes，GNU 也不再截断。改动限于显示精度。后续修复及测试针对第 97 行，单数分支的 1.0 Byte 属同一格式根因。"
+      }
+    ]
+  },
+  "R03": {
+    "project": "click",
+    "commit": "262bdf02288daf9a37b9e815b44acafd62b5c6fe",
+    "parent": "cfa6f4ad3e0078db43f866246b483544afa33ed3",
+    "tree": "5fe50d6cdf649a4e64bc8e480ea3f14038d55488",
+    "base_tree": "0d5274975c57ed2126b4a6a200d5676cdec0fd09",
+    "repair": "93c6966eb3a575c2b600434d1cc9f4b3aee505ac",
+    "bugs": [
+      {
+        "id": "stdin-iteration",
+        "file": "src/click/testing.py",
+        "lines": [
+          119,
+          120,
+          121,
+          122,
+          123
+        ],
+        "level": "P2",
+        "reason": "CliRunner 的文本流对一般迭代也把 StopIteration 转为 EOFError，读取标准输入至结束的命令会中止，test_pipeline 还放宽了断言。影响特定测试入口，未证明一般 CLI 运行失败。"
+      }
+    ]
+  },
+  "R04": {
+    "project": "humanize",
+    "commit": "99c196e8ad10b148b66cfa612bccfdcdb8b5d346",
+    "parent": "da9500c95638a2c031e90c00df66099a74b02b57",
+    "tree": "04f550f374658b058c00fab060242ed9d8cb906d",
+    "base_tree": "37e9bdd28f7b47d01e03841a84a27bbd6a5b6459",
+    "control": "Fraction 只在 fractional 的有限数值分支使用，局部导入发生在首次引用之前，提前返回路径不依赖它。",
+    "bugs": []
+  },
+  "R05": {
+    "project": "pluggy",
+    "commit": "c1c39fee9484b806271e74d7024a7ecb53c468cf",
+    "parent": "09676eef593ee970fbb11ce0e2e7c35ee9d82b88",
+    "tree": "de5ebd53c99819e8fd9601459c72670f447dd8c3",
+    "base_tree": "3e3596343484ba1a23de866e4f932f5ad4a3f0af",
+    "repair": "aa6e1f43a240b4aea292c576994d214d5aa1d4ff",
+    "bugs": [
+      {
+        "id": "instance-function",
+        "file": "src/pluggy/_manager.py",
+        "lines": [
+          61,
+          69,
+          70,
+          72,
+          201
+        ],
+        "level": "P2",
+        "reason": "实例字典内直接保存的已标记函数被当作类方法绑定。单参数钩子收到插件实例而非调用者传入值，影响此种注册方式。"
+      },
+      {
+        "id": "slot-function",
+        "file": "src/pluggy/_manager.py",
+        "lines": [
+          83,
+          88,
+          90,
+          230,
+          231
+        ],
+        "level": "P2",
+        "reason": "槽中存放已标记函数时静态查找返回成员描述符，标记检查提前返回，注册跳过该实现。常规类方法仍可注册。"
+      }
+    ],
+    "calibration": {
+      "context": "以下为模拟部署约定。该客户每天的主流程通过实例初始化时写入普通实例字典的插件函数计算结算金额，函数接收一个订单对象并调用订单独有的定价方法。所有订单都走这条路径，插件实例没有该方法，没有备用计算入口。少数辅助插件用槽保存非必需的报表钩子。",
+      "levels": {
+        "instance-function": "P1",
+        "slot-function": "P2"
+      }
+    }
+  },
+  "R06": {
+    "project": "click",
+    "commit": "f3a4363d1e8383df496adb31f2a6ed037f85380c",
+    "parent": "b7cf06970e40a3144eb963ff34ed7c38934afb40",
+    "tree": "0d5274975c57ed2126b4a6a200d5676cdec0fd09",
+    "base_tree": "d06cb179a4f763add4e98c771e30429210962139",
+    "control": "invoke 在取值前补刷标准错误流，保留标准输出的刷新和捕获顺序，未显式刷新的写入现在可见。",
+    "bugs": []
+  }
+}

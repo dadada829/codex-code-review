@@ -1,5 +1,6 @@
 """从本目录运行 python -B -m unittest -v。只执行随包提供的合成用例。"""
 from datetime import date
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -29,7 +30,9 @@ class SampleBehavior(unittest.TestCase):
 
     def test_C02_worktree_only(self):
         for version, wanted in [("before", "standard"), ("staged", "standard"), ("worktree", "child")]:
-            self.assertEqual(function("C02", version, "label")(12), wanted)
+            with self.subTest(version=version):
+                label = function("C02", version, "label")
+                self.assertEqual([label(age) for age in (11, 12, 13)], ["child", wanted, "standard"])
 
     def test_C03_iterator(self):
         for version, names in [("before", ["B", "A"]), ("staged", [])]:
@@ -62,6 +65,13 @@ class SampleBehavior(unittest.TestCase):
         ordered = [("B", 1), ("A", 1)]
         self.assertEqual(old(ordered), ordered)
         self.assertEqual(new(ordered), ordered[::-1])
+        # 报告中的正常对照与组合输入。两种错误可以发生在同一笔订单里。
+        control = [("A", 2), ("B", 3)]
+        self.assertEqual(old(control), control)
+        self.assertEqual(new(control), control)
+        combined = [("B", 2), ("A", 1), ("B", 3)]
+        self.assertEqual(old(combined), [("B", 5), ("A", 1)])
+        self.assertEqual(new(combined), [("A", 1), ("B", 3)])
 
     def test_C06_contract_change(self):
         end = date(2025, 3, 4)
@@ -73,7 +83,15 @@ class SampleBehavior(unittest.TestCase):
         for version, wanted in [("before", 0), ("staged", 3)]:
             retries = function("C07", version, "retries")
             self.assertEqual(retries({"retries": 0}), wanted)
+
+    def test_C07_defaults_and_positive_limits(self):
+        for version in ("before", "staged"):
+            retries = function("C07", version, "retries")
+            self.assertEqual(retries({}), 3)
             self.assertEqual(retries({"retries": None}), 3)
+            for value in range(1, 11):
+                with self.subTest(version=version, value=value):
+                    self.assertEqual(retries({"retries": value}), value)
 
     def test_C08_last_wins(self):
         for version in ("before", "staged"):
@@ -292,6 +310,34 @@ class Scoring(unittest.TestCase):
         self.marks["labels"]["C05"].append("quantity")
         stats = self.recalculate()["counts"]
         self.assertEqual((stats["tp"], stats["fp"], stats["fn"]), (5, 1, 0))
+
+    def test_duplicate_cannot_cover_an_independent_cause(self):
+        # 报告条数仍为两条，但重复数量错误不能抵消漏报的排序错误。
+        case = self.raw["C05"]
+        case["findings"][1] = {**case["findings"][0], "reason": "同一编号后写的数量覆盖前一笔。"}
+        self.marks["labels"]["C05"][1] = "quantity"
+        result = self.recalculate()
+        self.assertEqual(result["cases"]["C05"], {
+            "hits": ["quantity"], "missed": ["order"], "false_positive_numbers": [2]})
+        stats = result["counts"]
+        self.assertEqual((stats["tp"], stats["fp"], stats["fn"]), (4, 1, 1))
+
+    def test_severity_disagreement_does_not_change_detection(self):
+        examples = self.prompt_example()
+        item = examples["R01"]["findings"][0]
+        raw = {"R01": examples["R01"]}
+        # 合成全部 16 种参考级别与报告级别组合，只验证评分器，不改变历史标注。
+        for expected, level in product(("P0", "P1", "P2", "P3"), repeat=2):
+            with self.subTest(expected=expected, reported=level):
+                gold = {"R01": {"bugs": [{"id": "export", "file": item["file"],
+                                          "lines": [item["line"]], "level": expected}]}}
+                item["level"] = level
+                marks = review_template(gold, raw)
+                marks["labels"]["R01"] = ["export"]
+                result = calculate(gold, raw, marks)
+                self.assertEqual(result["metrics"]["level_agreement"], float(level == expected))
+                self.assertEqual(result["metrics"]["f1"], 1)
+                self.assertEqual(result["metrics"]["location_accuracy"], 1)
 
     def test_missed_and_false_alarm(self):
         self.raw["C02"]["findings"] = self.raw["C05"]["findings"][1:]

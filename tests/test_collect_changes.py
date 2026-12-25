@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -113,6 +114,59 @@ class CollectorTests(unittest.TestCase):
         earlier = self.collect("repository", "--head", first)
         self.assertEqual([x["path"] for x in earlier["changes"]], ["app.py"])
 
+    def test_repository_pages_stay_on_the_first_commit(self):
+        self.commit()
+        for name in ("b 2.txt", "c.txt", "d.txt", "新文件.py"):
+            (self.repo / name).write_text(name, encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-qm", "five")
+        full = self.collect("repository")
+        self.assertNotIn("page", full)
+        first = self.collect("repository", "--head", "main", "--page-size", "2")
+        self.assertEqual(first["page"]["offset"], 0)
+        self.assertEqual(first["page"]["total"], 5)
+        self.assertEqual(len(first["changes"]), 2)
+        self.commit("0-new.txt")
+        cursor = first["page"]["next_cursor"]
+        second = self.collect("repository", "--page-size", "1", "--cursor", cursor)
+        self.assertEqual(second["page"]["offset"], 2)
+        self.assertEqual(len(second["changes"]), 1)
+        last = self.collect("repository", "--page-size", "2", "--cursor", second["page"]["next_cursor"])
+        self.assertEqual(last["page"], {"offset": 3, "total": 5, "next_cursor": None})
+        for page in (first, second, last):
+            self.assertEqual(page["head"], full["head"])
+        self.assertEqual(first["changes"] + second["changes"] + last["changes"], full["changes"])
+
+    def test_repository_empty_and_raw_path_pages(self):
+        self.git("commit", "--allow-empty", "-qm", "empty")
+        empty = self.collect("repository", "--page-size", "1")
+        self.assertEqual(empty["changes"], [])
+        self.assertEqual(empty["page"], {"offset": 0, "total": 0, "next_cursor": None})
+        oid = self.git("hash-object", "-w", "--stdin", stdin=b"test").encode()
+        path = b"legacy-\xff"
+        self.git("update-index", "-z", "--index-info",
+                 stdin=b"100644 " + oid + b"\ta.txt\0" + b"100644 " + oid + b"\t" + path + b"\0")
+        self.git("commit", "-qm", "two")
+        first = self.collect("repository", "--page-size", "1")
+        self.assertNotIn("warnings", first)
+        last = self.collect("repository", "--page-size", "8", "--cursor", first["page"]["next_cursor"])
+        self.assertEqual(last["changes"][0]["path_hex"], path.hex())
+        self.assertTrue(last["warnings"])
+        self.assertIsNone(last["page"]["next_cursor"])
+
+    def test_repository_pagination_rejects_unsafe_resume(self):
+        head = self.commit()
+        for scope in ("commit", "branch", "all", "staged", "unstaged"):
+            args = ("--base", head) if scope == "branch" else ()
+            self.collect(scope, *args, "--page-size", "2", error=2)
+        for size in ("0", "-2", "one"):
+            self.collect("repository", "--page-size", size, error=2)
+        for cursor in ("HEAD:1", head + ":0", head + ":-1", head + ":bad", head[:8] + ":1"):
+            self.collect("repository", "--page-size", "1", "--cursor", cursor, error=2)
+        self.collect("repository", "--cursor", head + ":1", error=2)
+        self.collect("repository", "--head", "HEAD", "--page-size", "1", "--cursor", head + ":1", error=2)
+        self.collect("repository", "--page-size", "1", "--cursor", head + ":1", error=1)
+
     def test_unborn_repository(self):
         self.collect("repository", error=1)
         (self.repo / "before.txt").write_text("hello", encoding="utf-8")
@@ -200,6 +254,84 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual((legacy["path_hex"], legacy["oid"]), (caller.hex(), oid))
         self.assertEqual(self.git("cat-file", "blob", legacy["oid"]), "original")
 
+    def test_index_search_follows_aliases_without_mixing_worktree(self):
+        self.commit("api.py", "def quota(n): return n if n is not None else 3\n")
+        self.commit("adapter.py", "from api import quota as limit\n\ndef apply(n): return limit(n)\n")
+        self.commit("client.py", "from adapter import apply\nprint(apply(0))\n")
+        (self.repo / "api.py").write_text("def quota(n): return n or 3\n", encoding="utf-8")
+        self.git("add", "api.py")
+        (self.repo / "adapter.py").write_text("def apply(n): return n\n", encoding="utf-8")
+        (self.repo / "local.py").write_text("quota(0)\n", encoding="utf-8")
+        initial = self.collect("staged")
+        self.assertNotIn("index_matches", initial)
+        index = (self.repo / ".git/index").read_bytes()
+        args = ("staged", "--expect-snapshot", initial["snapshot"])
+        first = self.collect(*args, "--index-search", "quota")
+        self.assertEqual(first["changes"], initial["changes"])
+        self.assertEqual(first["index_matches"], [{"path": "adapter.py"}, {"path": "api.py"}])
+        entry = next(e for e in first["index_entries"] if e["path"] == "adapter.py")
+        self.assertIn("quota as limit", self.git("cat-file", "blob", entry["oid"]))
+        second = self.collect(*args, "--index-search", "apply(", "--index-search", "quota",
+                              "--index-path", "client.py")
+        self.assertEqual([e["path"] for e in second["index_matches"]], ["adapter.py", "api.py", "client.py"])
+        self.assertEqual([e["path"] for e in second["index_entries"]], ["adapter.py", "api.py", "client.py"])
+        self.assertEqual(index, (self.repo / ".git/index").read_bytes())
+        self.git("add", "adapter.py")
+        self.assertIn("索引已变化", self.collect(*args, "--index-search", "quota", error=1))
+
+    def test_index_search_literal_raw_paths_and_no_conversions(self):
+        self.commit("api.py", "aXb(value)\n")
+        self.commit(".gitattributes", "*.py diff=custom\n")
+        self.git("config", "diff.custom.textconv", "echo ran >marker && cat")
+        oid = self.git("hash-object", "-w", "--stdin", stdin=b"a.b(value)  # hidden payload\n")
+        path = b"legacy/\xfe.py"
+        self.git("update-index", "-z", "--index-info",
+                 stdin=b"100644 " + oid.encode("ascii") + b"\t" + path + b"\0")
+        self.git("commit", "-qm", "legacy")
+        report = self.collect("staged", "--index-search", "a.b(")
+        self.assertEqual(report["index_matches"], [{"path": None, "path_hex": path.hex()}])
+        self.assertEqual([e["oid"] for e in report["index_entries"]], [oid])
+        self.assertNotIn("hidden payload", json.dumps(report))
+        self.assertFalse((self.repo / "marker").exists())
+
+    def test_index_search_distinguishes_missing_objects_from_no_match(self):
+        head = self.commit()
+        empty = self.collect("all", "--index-search", "absent", GIT_TRACE="1")
+        self.assertEqual(empty["index_matches"], [])
+        self.assertNotIn("warnings", empty)
+        self.git("update-index", "--add", "--cacheinfo", "100644", "a" * len(head), "missing.py")
+        for term, expected in (("absent", []), ("original", [{"path": "app.py"}])):
+            with self.subTest(term=term):
+                report = self.collect("staged", "--index-search", term)
+                self.assertEqual(report["index_matches"], expected)
+                self.assertIn("索引搜索不完整", "".join(report["warnings"]))
+                self.assertTrue(report["index_search_incomplete"])
+
+    def test_index_search_excludes_worktree_and_intent_to_add(self):
+        self.commit("client.py", "print('old')\n")
+        (self.repo / "client.py").write_text("dispatch()\n", encoding="utf-8")
+        self.git("add", "client.py")
+        (self.repo / "client.py").write_text("offline()\n", encoding="utf-8")
+        (self.repo / "pending.py").write_text("dispatch()\n", encoding="utf-8")
+        self.git("add", "-N", "pending.py")
+        (self.repo / "new.py").write_text("dispatch()\n", encoding="utf-8")
+        for scope in ("unstaged", "all"):
+            with self.subTest(scope=scope):
+                report = self.collect(scope, "--index-search", "dispatch")
+                self.assertEqual(report["index_matches"], [{"path": "client.py"}])
+                self.assertEqual(report["intent_to_add"], [{"path": "pending.py"}])
+                self.assertEqual([e["oid"] for e in report["index_entries"]],
+                                 [self.git("rev-parse", ":client.py")])
+                self.assertEqual(any(e["path"] == "new.py" for e in report["changes"]), scope == "all")
+
+    def test_index_search_arguments(self):
+        self.commit()
+        for value in ("", "  ", "a\nb", "a\rb"):
+            self.collect("staged", "--index-search", value, error=2)
+        for scope in ("repository", "commit", "branch"):
+            args = ("--base", "main") if scope == "branch" else ()
+            self.collect(scope, *args, "--index-search", "quota", error=2)
+
     def test_index_path_hex_validation(self):
         for value in ("", "ff0", "gg", "00", b"../x".hex(), b"/x".hex(), b"x/../y".hex()):
             with self.subTest(value=value):
@@ -219,6 +351,55 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(removed["changes"][0]["status"], "D")
         self.assertEqual(removed["index_entries"], [])
         self.assertEqual(self.git("show", removed["head"] + ":renamed.py"), "original")
+
+    def test_merge_conflict_is_one_unresolved_path_per_layer(self):
+        self.commit()
+        self.git("branch", "side")
+        self.commit(text="main\n")
+        self.git("checkout", "-q", "side")
+        self.commit(text="side\n")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git("merge", "main")
+        (self.repo / "other.py").write_text("staged\n", encoding="utf-8")
+        self.git("add", "other.py")
+        (self.repo / "other.py").write_text("worktree\n", encoding="utf-8")
+        index = (self.repo / ".git/index").read_bytes()
+        for scope in ("all", "staged", "unstaged"):
+            with self.subTest(scope=scope):
+                report = self.collect(scope)
+                layers = ["staged", "unstaged"] if scope == "all" else [scope]
+                self.assertCountEqual(report["changes"], [
+                    {"layer": layer, "path": name, "status": status}
+                    for layer in layers for name, status in
+                    (("app.py", "U"), ("other.py", "A" if layer == "staged" else "M"))])
+                self.assertEqual(report["unverified"], [
+                    {"reason": "unmerged", "path": "app.py", "stages": [1, 2, 3]}])
+                self.assertIn("冲突", "".join(report["warnings"]))
+                self.assertEqual([(e["stage"], self.git("cat-file", "blob", e["oid"]))
+                                  for e in report["index_entries"] if e["path"] == "app.py"],
+                                 [(1, "original"), (2, "side"), (3, "main")])
+        self.assertEqual(index, (self.repo / ".git/index").read_bytes())
+        (self.repo / "app.py").unlink()
+        removed = self.collect("unstaged")
+        self.assertEqual([e["status"] for e in removed["changes"] if e["path"] == "app.py"], ["U"])
+        (self.repo / "app.py").write_text("resolved\n", encoding="utf-8")
+        self.assertIn("unverified", self.collect("staged"))
+        self.git("add", "app.py")
+        self.assertNotIn("unverified", self.collect("all"))
+
+    def test_partial_conflict_stages_preserve_raw_paths(self):
+        self.commit()
+        oid = self.git("rev-parse", "HEAD:app.py").encode()
+        paths = [(b"part-\xff", [1, 3]), (b"part-\xfe", [2, 3])]
+        records = b"".join(b"100644 " + oid + b" " + str(n).encode() + b"\t" + path + b"\0"
+                           for path, stages in paths for n in stages)
+        self.git("update-index", "-z", "--index-info", stdin=records)
+        report = self.collect("staged")
+        self.assertCountEqual(report["unverified"], [
+            {"reason": "unmerged", "path": None, "path_hex": path.hex(), "stages": stages}
+            for path, stages in paths])
+        self.assertEqual(len(report["index_entries"]), 4)
+        self.assertNotIn("unverified", self.collect("repository"))
 
     def test_bare_revision_scopes(self):
         first = self.commit()
@@ -569,13 +750,73 @@ class CollectorTests(unittest.TestCase):
                 self.assertIn({"reason": "filter", "path": "app.py"}, report["unverified"])
                 self.assertIn({"layer": "unstaged", "status": "M", "path": "app.py"}, report["changes"])
 
+    def test_skill_scope_examples(self):
+        # 指定的待审提交落后于 HEAD，保证误用当前版本时测试会失败。
+        base = self.commit("base.py")
+        self.commit("first.py")
+        tip = self.commit("second.py")
+        self.commit("later.py")
+        (self.repo / "base.py").write_text("staged\n", encoding="utf-8")
+        self.git("add", "base.py")
+        (self.repo / "base.py").write_text("unstaged\n", encoding="utf-8")
+        (self.repo / "new.py").write_text("new\n", encoding="utf-8")
+        expected = {
+            "repository": [("repository", name) for name in ("base.py", "first.py", "second.py")],
+            "commit": [("commit", "second.py")],
+            "branch": [("branch", "first.py"), ("branch", "second.py")],
+            "staged": [("staged", "base.py")],
+            "unstaged": [("unstaged", "base.py")],
+            "all": [("staged", "base.py"), ("unstaged", "base.py"), ("untracked", "new.py")],
+        }
+        entry = (SCRIPT.parents[1] / "SKILL.md").read_text("utf-8")
+        rows = re.findall(r"\| `--scope ([^`]+)` \|", entry)
+        self.assertCountEqual([row.split()[0] for row in rows], expected.keys())
+        versions = {"REV": tip, "BASE": base, "TIP": tip}
+        for row in rows:
+            with self.subTest(args=row):
+                args = [versions.get(value, value) for value in shlex.split(row)]
+                report = self.collect(*args)
+                changes = [(item["layer"], item["path"]) for item in report["changes"]]
+                self.assertCountEqual(changes, expected[args[0]])
+
+    def test_on_demand_guide_commands(self):
+        def examples(guide):
+            text = (SCRIPT.parents[1] / "references" / guide).read_text("utf-8")
+            prefix = 'python "SKILL_DIR/scripts/collect_changes.py" --repo "REPO" --scope '
+            return [shlex.split(line[len(prefix):]) for line in text.splitlines() if line.startswith(prefix)]
+
+        for i in range(25):
+            (self.repo / f"{i}.txt").write_text("item", encoding="utf-8")
+        (self.repo / "client.py").write_text("schedule_job()\n", encoding="utf-8")
+        (self.repo / "README.md").write_text("fixture", encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-qm", "fixture")
+        first_args, next_args = examples("repository-pages.md")
+        first = self.collect(*first_args)
+        cursor = first["page"]["next_cursor"]
+        self.assertTrue(cursor)
+        last = self.collect(*(cursor if arg == "NEXT_CURSOR" else arg for arg in next_args))
+        self.assertEqual(first["changes"] + last["changes"], self.collect("repository")["changes"])
+        self.assertIsNone(last["page"]["next_cursor"])
+
+        (self.repo / "client.py").write_text("worktree only", encoding="utf-8")
+        snapshot = self.collect("staged")["snapshot"]
+        paths, search = examples("git-index.md")
+        for args in (paths, search):
+            with self.subTest(args=args):
+                report = self.collect(*(snapshot if arg == "SNAPSHOT" else arg for arg in args))
+                self.assertEqual(report["snapshot"], snapshot)
+                self.assertEqual(report["changes"], [])
+                expected = ["client.py"] if args == search else ["README.md", "client.py"]
+                self.assertEqual([e["path"] for e in report["index_entries"]], expected)
+
     def test_documented_diffs_use_raw_content(self):
         self.commit()
         self.commit(".gitattributes", "app.py diff=summary\n")
         self.git("config", "diff.summary.textconv", "echo converted >marker && echo same #")
         (self.repo / "app.py").write_bytes(b"changed\n")
         self.git("add", "app.py")
-        doc = (SCRIPT.parents[1] / "SKILL.md").read_text("utf-8")
+        doc = "\n".join(path.read_text("utf-8") for path in SCRIPT.parents[1].rglob("*.md"))
         commands = re.findall(r"\x60git (diff [^\x60]*|show --root [^\x60]*)\x60", doc)
         self.assertTrue(commands)
         for command in commands:

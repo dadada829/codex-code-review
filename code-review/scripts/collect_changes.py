@@ -3,6 +3,7 @@
 import argparse
 from functools import lru_cache
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,14 @@ def raw_index_path(value):
     return raw
 
 
+def page_cursor(value):
+    """续页只接受完整提交 ID 和下一条记录的位置，不能重新解析可移动的分支。"""
+    match = re.fullmatch(r"([0-9a-f]{40}|[0-9a-f]{64}):([1-9][0-9]*)", value)
+    if not match:
+        raise argparse.ArgumentTypeError("请原样传入上一页的 next_cursor")
+    return match[1], int(match[2])
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--repo", default=".", help="待审仓库或其子目录，默认当前目录")
@@ -33,7 +42,11 @@ def parse_args():
                         choices=["all", "staged", "unstaged", *REVISION_SCOPES])
     parser.add_argument("--base", help="分支审查的目标分支或提交")
     parser.add_argument("--head", help="待审提交或分支，默认 HEAD")
+    parser.add_argument("--page-size", type=int, help="每页最多列出的文件数，仅用于 repository")
+    parser.add_argument("--cursor", type=page_cursor, help="与 --page-size 一起使用，传入前一页的 next_cursor")
     parser.add_argument("--index-path", action="append", default=[], help="额外取证的索引路径，相对仓库根目录，可重复")
+    parser.add_argument("--index-search", action="append", default=[], metavar="TEXT",
+                        help="在索引版本中按单行字面量查找引用，只返回匹配路径。重复指定时匹配任一项")
     parser.add_argument("--index-path-hex", action="append", type=raw_index_path, default=[],
                         help="按 path_hex 指定索引中的原始路径字节，可重复")
     parser.add_argument("--expect-snapshot", help="核对本地审查返回的 HEAD 和索引指纹")
@@ -46,8 +59,15 @@ def parse_args():
         parser.error("--base 只用于 branch")
     if args.scope not in REVISION_SCOPES and args.head is not None:
         parser.error("--head 只用于 branch、commit 或 repository")
-    if args.scope in REVISION_SCOPES and (args.index_path or args.index_path_hex or args.expect_snapshot is not None):
-        parser.error("--index-path、--index-path-hex 和 --expect-snapshot 只用于本地改动")
+    if args.page_size is not None and (args.scope != "repository" or args.page_size <= 0):
+        parser.error("--page-size 只用于 repository，且必须为正整数")
+    if args.cursor is not None and (args.page_size is None or args.head is not None):
+        parser.error("--cursor 需要 --page-size，续页时不能再指定 --head")
+    if args.scope in REVISION_SCOPES and (args.index_path or args.index_path_hex or args.index_search
+                                         or args.expect_snapshot is not None):
+        parser.error("--index-path、--index-path-hex、--index-search 和 --expect-snapshot 只用于本地改动")
+    if any(not term.strip() or "\n" in term or "\r" in term for term in args.index_search):
+        parser.error("--index-search 需要非空的单行字面量")
     # 只做词法规范化。调用方可能只存在于索引中，不能跟随磁盘上的链接。
     paths = [Path(name) for name in args.index_path]
     if any(path.anchor or not path.parts or ".." in path.parts for path in paths):
@@ -138,15 +158,24 @@ def path_fields(raw, key="path"):
         return {key: None, key + "_hex": raw.hex()}
 
 
-def snapshot_files(repo, head):
-    """使用提交树清单，避免把索引、磁盘上的未提交文件或子模块内容混入快照。"""
-    records = run_git(repo, "ls-tree", "-r", "-z", "--full-tree", head, "--").stdout
-    for record in records.split(b"\0"):
-        if record:
-            meta, path = record.split(b"\t", 1)
-            mode, kind, oid = meta.decode("ascii").split()
-            yield {"layer": "repository", "status": "present", **path_fields(path),
-                   "mode": mode, "type": kind, "oid": oid}
+def collect_snapshot(repo, result, page_size, offset):
+    """只读取指定提交的树。按 Git 的原始顺序分页，保留所有路径字节和对象类型。"""
+    head = result["head"]
+    data = run_git(repo, "ls-tree", "-r", "-z", "--full-tree", head, "--").stdout
+    records = re.finditer(rb"[^\0]+", data)
+    if page_size is not None:
+        total = data.count(b"\0")
+        if offset and offset >= total:
+            raise ValueError("续页位置超出该提交的文件清单，请核对 next_cursor。")
+        end = min(offset + page_size, total)
+        result["page"] = {"offset": offset, "total": total,
+                          "next_cursor": f"{head}:{end}" if end < total else None}
+        records = islice(records, offset, end)
+    for record in records:
+        meta, path = record[0].split(b"\t", 1)
+        mode, kind, oid = meta.decode("ascii").split()
+        result["changes"].append({"layer": "repository", "status": "present", **path_fields(path),
+                                  "mode": mode, "type": kind, "oid": oid})
 
 
 def filter_settings(repo, *context):
@@ -305,17 +334,40 @@ def intent_paths(repo, index, records):
     return candidates.difference(paths.split(b"\0"))
 
 
+def raw_path(item, key="path"):
+    return item[key].encode("utf-8") if item[key] is not None else bytes.fromhex(item[key + "_hex"])
+
+
+def search_index(repo, index, terms, result, warnings):
+    """搜索临时索引中的原始对象。仅返回候选文件，不输出源码或断言存在调用关系。"""
+    patterns = [arg for term in dict.fromkeys(terms) for arg in ("-e", term)]
+    try:
+        found = run_git(repo, "grep", "--cached", "--no-recurse-submodules", "--no-textconv",
+                        "--full-name", "--no-color", "-a", "-l", "-z", "-F", *patterns, "--", index=index)
+        paths, diagnostics = found.stdout, found.stderr
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        paths, diagnostics = error.stdout, error.stderr
+    # grep 有命中时也可能因个别对象缺失而输出错误。不能只依据退出码判定覆盖完整。
+    if any(line.startswith((b"error:", b"fatal:", b"warning:")) for line in diagnostics.splitlines()):
+        result["index_search_incomplete"] = True
+        warnings.append("索引搜索不完整，Git 读取时有错误或警告。请核对对象可用性，不能据此排除其他引用。")
+    result["index_matches"] = [path_fields(path) for path in paths.split(b"\0") if path]
+
+
 def collect_entries(result, records, args, intents, warnings):
     """只输出相关路径的索引对象，保留冲突阶段及原始路径。"""
     wanted = {path.encode("utf-8") for path in args.index_path}
     wanted.update(args.index_path_hex)
     missing = wanted.copy()
+    wanted.update(raw_path(item) for item in result.get("index_matches", []))
     for item in result["changes"] + result.get("unverified", []):
         for key in ("path", "old_path"):
             if key in item:
-                wanted.add(item[key].encode("utf-8") if item[key] is not None
-                           else bytes.fromhex(item[key + "_hex"]))
+                wanted.add(raw_path(item, key))
     entries = []
+    conflicts = {}
     for record in records.split(b"\0"):
         if not record:
             continue
@@ -327,7 +379,20 @@ def collect_entries(result, records, args, intents, warnings):
                 continue
             _, mode, oid, stage = meta.decode("ascii").split()
             entries.append({**path_fields(path), "mode": mode, "oid": oid, "stage": int(stage)})
+            if stage != "0":
+                conflicts.setdefault(path, []).append(int(stage))
     result["index_entries"] = entries
+    if conflicts:
+        # Git 对未合并的同一路径可能同时列出 U 和工作区的 M 或 D。
+        # 缺少 stage 0，不能把它当成可独立比较的普通修改或删除。
+        changes = result["changes"]
+        unmerged = {(item["layer"], raw_path(item)) for item in changes if item["status"] == "U"}
+        changes[:] = [item for item in changes if item["status"] not in ("M", "D", "T")
+                      or (item["layer"], raw_path(item)) not in unmerged]
+        result.setdefault("unverified", []).extend(
+            {"reason": "unmerged", **path_fields(path), "stages": stages}
+            for path, stages in conflicts.items())
+        warnings.append("索引中存在未解决的冲突。请按 unverified 中的 stages 核对各方版本，不能推断最终合并结果。")
     if missing:
         names = {path for path in args.index_path if path.encode("utf-8") in missing}
         raw = missing.intersection(args.index_path_hex)
@@ -351,6 +416,8 @@ def local_changes(root, args, result, warnings, directory):
     result.update(head=head, snapshot=digest.hexdigest())
     if args.expect_snapshot is not None and args.expect_snapshot != result["snapshot"]:
         raise ValueError("HEAD 或索引已变化，请重新收集审查范围。")
+    if args.index_search:
+        search_index(root, index, args.index_search, result, warnings)
     changes = result["changes"]
     # 分开保留两层。即使工作区撤销了暂存的改动，也能看到它。
     if scope in ("all", "staged"):
@@ -406,10 +473,13 @@ def collect(args):
         with tempfile.TemporaryDirectory() as directory:
             local_changes(root, args, result, warnings, Path(directory).resolve())
     else:
-        head = resolve_commit(root, args.head or "HEAD")
+        ref, offset = args.cursor or (args.head or "HEAD", 0)
+        head = resolve_commit(root, ref)
+        if args.cursor and head != ref:
+            raise ValueError("续页指纹与实际提交不匹配，请使用原始 next_cursor。")
         result["head"] = head
         if args.scope == "repository":
-            changes.extend(snapshot_files(root, head))
+            collect_snapshot(root, result, args.page_size, offset)
         elif args.scope == "commit":
             parent = first_parent(root, head)
             result["parent"] = parent

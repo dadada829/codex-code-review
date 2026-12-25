@@ -11,7 +11,7 @@ from score import load, staged_sources, validate_rubric
 HERE = Path(__file__).resolve().parent
 
 
-def git(repo, *args):
+def git(repo, *args, data=None):
     # 隔离用户的 Git 配置、索引、签名和钩子。
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
@@ -19,7 +19,7 @@ def git(repo, *args):
                GIT_AUTHOR_EMAIL="demo@example.invalid", GIT_COMMITTER_EMAIL="demo@example.invalid")
     return subprocess.check_output(
         ["git", "-C", str(repo), "-c", "core.excludesFile=" + os.devnull,
-         "-c", "core.attributesFile=" + os.devnull, *args], env=env)
+         "-c", "core.attributesFile=" + os.devnull, *args], env=env, input=data)
 
 
 def prepare(out):
