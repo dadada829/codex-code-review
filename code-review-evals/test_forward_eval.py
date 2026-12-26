@@ -42,6 +42,16 @@ class FixtureTest(unittest.TestCase):
         context.start()
         self.addCleanup(context.stop)
 
+    def test_lifecycle_selection_round_trips_without_exposing_the_catalog(self):
+        write(self.root / "lifecycle.json", {"R11": self.case})
+        manifest = fixtures.prepare(self.root, self.out, suite="lifecycle")
+        self.assertEqual(fixtures.verify(self.out), manifest)
+        self.assertEqual({p.name for p in (self.out / "inputs").iterdir()}, {"task.md", "R11"})
+        manifest["suite"] = "main"
+        write(self.out / "manifest.json", manifest)
+        with self.assertRaises(ValueError):
+            fixtures.verify(self.out)
+
     def test_whole_trees_without_history_or_future(self):
         manifest = fixtures.prepare(self.root, self.out)
         self.assertEqual(fixtures.verify(self.out), manifest)
@@ -97,6 +107,35 @@ class ScoringTest(unittest.TestCase):
 
     def score(self):
         return evaluate(self.main, self.answers, self.marks)
+
+    def test_lifecycle_has_its_own_denominators(self):
+        spec = fixtures.specification(False, suite="lifecycle")
+        self.assertTrue(self.main["cases"].keys().isdisjoint(spec["cases"]))
+        self.assertEqual(spec["task"], self.main["task"])
+        answers = {k: dict(status="ok", findings=[], note="checked") for k in spec["cases"]}
+        marks = draft(spec, answers)
+        result = evaluate(spec, answers, marks)
+        self.assertEqual(result["track"], "lifecycle")
+        self.assertEqual(result["counts"]["clean_cases"], 2)
+        self.assertEqual(result["counts"]["expected_bugs"], 7)
+        self.assertEqual(result["counts"]["fn"], 7)
+        self.assertNotIn("groups", result)
+        with self.assertRaises(ValueError):
+            evaluate(spec, answers, self.marks)
+
+    def test_suite_cannot_select_an_arbitrary_path_or_mix_calibration(self):
+        with self.assertRaises(ValueError):
+            fixtures.specification(False, suite="../cases")
+        with self.assertRaises(ValueError):
+            fixtures.specification(True, suite="lifecycle")
+
+    def test_original_tracks_keep_their_snapshot_ids(self):
+        from score import fingerprint
+
+        self.assertEqual(fingerprint(self.main),
+                         "f57ab074abce76ce4d8c421f0bd0a7e30b3fd0019dd686b95dc5bb075a148c4e")
+        self.assertEqual(fingerprint(fixtures.specification(True)),
+                         "d621ef7a3275b5dd167b75b2feec3e7a6d33cb3a86bdf0acbaf783435bfe229a")
 
     def test_calibration_separate_and_levels_scenario_specific(self):
         other = fixtures.specification(True)

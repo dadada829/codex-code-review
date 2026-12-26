@@ -205,6 +205,8 @@ $code-review 只读审查本次分支改动，以 main 为基线，重点检查�
 
 例如 [C03 的调用方](code-review-evals/cases/C03/client.py) 传入一次性生成器。[待审实现](code-review-evals/cases/C03/staged.py) 先遍历计数，再遍历取标签。传入列表时两次遍历都能读到数据，从实际入口导入两条记录却会返回数量 2 和空标签列表。[跨文件调用链规范](code-review/references/call-chain.md)说明怎样追踪别名、包装层和最终使用结果的位置。
 
+审查自动注册或事件分发时，Skill 会结合[调用链](code-review/references/call-chain.md)和[正确性](code-review/references/correctness.md)核对选择规则、接收者和实际参数。例如，批次完成后应分别归档和更新统计。即使总共执行两次，也可能是统计重复而归档遗漏。若约定允许任一写入器完成交付，则按最终内容和交付次数判断。[两组对照示例](code-review-evals/test_dispatch.py)展示了这两种情况。
+
 手动查找未改动的调用方时，先获取暂存区指纹，再把 `SNAPSHOT` 换成首次返回的 `snapshot`。在包含 C03 样本的仓库里可以这样查。
 
 ```sh
@@ -378,7 +380,7 @@ python code-review/scripts/collect_changes.py --repo . --scope staged --expect-s
 
 ## 测试与评测
 
-### 运行仓库中的 143 项自动化测试
+### 运行仓库中的 152 项自动化测试
 
 在仓库根目录执行，需要 Python 3.9+ 和支持 `--no-lazy-fetch`、`git init -b` 的 Git。
 
@@ -389,20 +391,22 @@ python -B -m unittest discover -s code-review-evals -v
 
 | 测试集 | 数量 | 检查内容 |
 | --- | ---: | --- |
-| [Skill 本体](tests/) | 56 | 在临时仓库运行主提示词里的六组范围参数和按需指南里的命令，验证索引搜索、快照分页、合并冲突、资源链接及分级定义 |
+| [Skill 本体](tests/) | 57 | 在临时仓库运行主提示词里的六组范围参数和按需指南里的命令，验证索引搜索、快照分页、合并冲突、专项选读、资源链接及分级定义 |
 | [教学用例与评分器](code-review-evals/test_eval.py) | 36 | 验证 8 个教学用例、提示词示例、标注校验、重复与漏报、失败处理、分级独立计分和评分回放 |
 | [提示词对照](code-review-evals/test_compare.py) | 10 | 运行 6 个跨文件用例，检查历史补丁构建、证据计分、失败分母和结果回放 |
-| [完整仓库评测](code-review-evals/test_forward_eval.py) | 9 | 检查历史树、材料隔离、分级校准、修复证据及成本记录。离线使用临时仓库 |
+| [完整仓库评测](code-review-evals/test_forward_eval.py) | 13 | 检查历史树、材料隔离、独立题库、旧快照兼容、分级校准、修复证据和成本记录。离线使用临时仓库 |
 | [隐私教学示例](code-review-evals/test_privacy.py) | 4 | 使用虚构字段核对异常事件、最终写入结果、岗位可见范围和测试失败信息 |
 | [性能教学示例](code-review-evals/test_performance.py) | 5 | 在内存 SQLite 中核对实际查询数、分批与缓存条件，比较提前停止和完整读取时消费的输入量 |
 | [架构与可维护性教学示例](code-review-evals/test_design.py) | 6 | 验证版本混用、历史回放、快照隔离、规则边界、金额口径和请求间状态 |
-| [测试审查教学示例](code-review-evals/test_testing.py) | 6 | 核对用例执行、预期值来源、替身范围、异常来源、重复项和重试去重 |
-| [隐式调用与对象生命周期](code-review-evals/test_dispatch.py) | 5 | 追踪事件分发、成员存储与绑定、隐式读取、写入器替换和失败后重试 |
+| [测试审查教学示例](code-review-evals/test_testing.py) | 8 | 核对用例执行、预期值来源、替身范围、异常来源、重复项、重试去重、资源释放和异步结束时机 |
+| [隐式调用与对象生命周期](code-review-evals/test_dispatch.py) | 7 | 追踪事件分发、错投与正常回退、成员存储与绑定、隐式读取、写入器替换和失败后重试 |
 | [缺陷分级教学示例](code-review-evals/test_severity.py) | 6 | 对照备用入口、恢复时限、调用方配置、回滚后的数据、展示格式和实际导出内容 |
 
 ### 在完整仓库中审查原始提交
 
 [完整仓库评测教程](code-review-evals/forward/README.md)用 Humanize、Pluggy 和 Click 的 6 个真实提交构建审查材料，保留两侧目录树、未修改的调用方和同次提交中的其他改动。主评测包含 4 个已复现的根因和 3 个对照提交。另用同一份代码配合模拟部署条件，单独检查 P1 与 P2 的判断。评测端可记录实测耗时、输入输出 token 和逐条修复结果。
+
+[生命周期专项题库](code-review-evals/forward/lifecycle.md)另有 6 个真实提交，覆盖监听器解绑、任务取消、资源关闭、事务回滚和异步方法识别。7 个根因和 2 个正常对照单独计分。审查时可沿[调用链](code-review/references/call-chain.md)确认操作对象，再按[状态一致性](code-review/references/state-consistency.md)核对旧操作结束后留下的状态。
 
 自动化测试验证评测流程。比较两版 Skill 的审查效果还需在独立会话中作答和裁决。
 

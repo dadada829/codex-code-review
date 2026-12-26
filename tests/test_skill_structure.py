@@ -16,6 +16,17 @@ class SkillStructureTests(unittest.TestCase):
         self.assertRegex(metadata, r"(?m)^description: \S")
         self.assertTrue(body.strip())
 
+    def test_implicit_dispatch_has_a_joint_review_route(self):
+        # 入口要在同一场景里指向两份指南，分别出现在资源清单里还不够。
+        text = (SKILL / "SKILL.md").read_text("utf-8")
+        targets = {"references/call-chain.md", "references/correctness.md"}
+        routes = [row for row in text.splitlines() if row.startswith("|")
+                  and targets <= set(re.findall(r"\]\(([^)]+)\)", row))]
+        self.assertTrue(routes, "缺少同时检查调用链与取值规则的入口")
+        clues = " ".join(row.split("|")[1] for row in routes)
+        self.assertRegex(clues, "注册|分发|发现|回调")
+        self.assertRegex(clues, "绑定|成员|属性|取值")
+
     def test_review_and_standalone_prompt_share_severity_rules(self):
         # 评测任务会复制到独立仓库，审查者可能没有加载 Skill。
         def rules(path):

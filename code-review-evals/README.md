@@ -1,10 +1,11 @@
 # 给 Code Review Skill 写测试
 
-用一份业务约定、一段改动和独立保存的标准答案，检查模型能否认出具体错误，同时放过正确改动。这里有三套独立题库。
+用一份业务约定、一段改动和独立保存的标准答案，检查模型能否认出具体错误，同时放过正确改动。以下题库分别计分。
 
 - [V4.0 教学题](results/report.md)比较普通审查和 Skill 审查。
 - [V4.11 提示词对照](paired/results/report.md)比较两版 `SKILL.md`。
 - [完整仓库原始变更](forward/README.md)让审查者自行追踪真实提交的调用链，按项目是否接触过分别计分，并检查修复建议和审查成本。
+- [生命周期专项](forward/lifecycle.md)用真实历史变更核对解绑、取消、关闭与回滚后仍能观察到的行为，另测包装器对调用方的兼容性。
 
 ## 复算或重建提示词对照
 
@@ -27,7 +28,9 @@ python compare.py prepare ../sources ../run
 
 ## 追踪隐式调用与对象生命周期
 
-在 `code-review-evals` 下运行 `python -B -m unittest -v test_dispatch`。[五组示例](test_dispatch.py)配合[跨文件调用链](../code-review/references/call-chain.md)和[正确性](../code-review/references/correctness.md)使用。
+在 `code-review-evals` 下运行 `python -B -m unittest -v test_dispatch`。[七组示例](test_dispatch.py)配合[跨文件调用链](../code-review/references/call-chain.md)和[正确性](../code-review/references/correctness.md)使用。
+
+对于一次批次通知，分别按两种约定核对。要求归档和统计各一次时，用同一批次编号检查两个结果，调用总次数不变也可能错投。允许主备写入器互换时，检查切换后是否仍然完整交付一次。这里测试的是判断依据，审查者能否自主找出这些路径仍需独立评测。
 
 先判断哪条断言能直接观察到后果，再看相邻输入能否排除误报。例如，订阅表有一项不能证明收件人收到通知。普通实例和带槽的实例可以返回相同函数，静态查找结果却不同。扫描外层对象时没有触发取值，也要核实内层属性是否被访问。写入器替换后，固定快照和跟随新文件两种约定需要不同断言。首次注册失败后，再用同名对象重试才能看出残留记录的影响。
 
@@ -68,7 +71,7 @@ python -B -m unittest -v test_severity test_eval.Scoring.test_severity_disagreem
 
 ## 单独验证测试审查示例
 
-在 `code-review-evals` 下运行 `python -B -m unittest -v test_testing`。[六项测试](test_testing.py)演示[测试规范](../code-review/references/testing.md)中的常见误判。示例在内存里运行，外层测试会核对哪些示范断言应当失败。预期中的断言失败由示例捕获。
+在 `code-review-evals` 下运行 `python -B -m unittest -v test_testing`。[八项测试](test_testing.py)演示[测试规范](../code-review/references/testing.md)中的常见误判。示例在内存里运行，外层测试会核对哪些示范断言应当失败。预期中的断言失败由示例捕获。
 
 | 检查点 | 容易误读的结果 | 用什么证据复核 |
 | --- | --- | --- |
@@ -78,6 +81,8 @@ python -B -m unittest -v test_severity test_eval.Scoring.test_severity_disagreem
 | 异常来源 | 准备参数时已抛出预期异常，保存函数没有执行 | 在断言外准备负整数，只验证保存操作是否拒绝它 |
 | 重复与顺序 | 集合比较忽略重复项，列表比较又要求顺序相同 | 在允许乱序的约定下核对每个值出现的次数 |
 | 重试去重 | 只检查重复请求留下单条记录，按内容去重也能通过 | 追加内容相同、编号不同的请求，保留两个独立编号 |
+| 资源释放 | 已取消任务从运行列表消失，仍可能占用唯一名额 | 先确认队列已满，取消后再次提交并检查结果 |
+| 异步停止 | 检查时没有写入，可能只是后台任务仍在等待 | 确认任务已启动，放行后核对任务终态和最终写入 |
 
 这些测试验证示例的行为，不衡量模型的审查能力，不参与历史评分。
 

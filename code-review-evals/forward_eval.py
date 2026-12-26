@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 import subprocess
 
-from forward_fixtures import prepare, verify
+from forward_fixtures import SUITES, prepare, verify
 from score import calculate, fingerprint, load, nonempty, ratio, require, review_template
 
 
@@ -63,8 +63,8 @@ def evaluate(manifest, reviews, marks):
     result["repairs"] = repair_scores(result, marks)
     result["usage"] = marks["usage"]
     result["snapshot"] = marks["snapshot"]
-    result["track"] = "calibration" if manifest["calibration"] else "main"
-    if not manifest["calibration"]:
+    result["track"] = "calibration" if manifest["calibration"] else manifest.get("suite", "main")
+    if result["track"] == "main":
         groups = {}
         for group, known in (("new_projects", False), ("previously_seen", True)):
             subset = {k: c for k, c in cases.items() if (c["project"] == "click") == known}
@@ -83,6 +83,7 @@ def main():
     build = commands.add_parser("prepare", help="从本地历史仓库生成新目录")
     build.add_argument("sources", type=Path)
     build.add_argument("out", type=Path)
+    build.add_argument("--suite", choices=SUITES, default="main", help="选择独立题库，默认 main")
     build.add_argument("--calibration", action="store_true", help="仅生成带模拟部署条件的分级题")
     for name in ("init", "score"):
         cmd = commands.add_parser(name)
@@ -92,7 +93,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == "prepare":
-            manifest = prepare(args.sources, args.out, args.calibration)
+            manifest = prepare(args.sources, args.out, args.calibration, suite=args.suite)
             print(f"已生成 {len(manifest['cases'])} 题。仅分发 {args.out / 'inputs'}")
             return
         manifest = verify(args.out)

@@ -1,4 +1,5 @@
 """测试审查教学示例。用同一条约定对照会漏检、会误报和能识别错误的检查。"""
+import asyncio
 import unittest
 
 
@@ -97,3 +98,54 @@ class TestReviewExamples(unittest.TestCase):
         self.assertEqual(replay(by_id), expected)
         self.assertEqual(replay(list.append), [(1, "A"), (1, "A"), (2, "A")])
         self.assertEqual(replay(by_content), [(1, "A")])
+
+    def test_hidden_job_can_still_occupy_the_only_slot(self):
+        def cancel_and_retry(release):
+            jobs = {}
+
+            def submit(key):
+                if jobs:
+                    return False
+                jobs[key] = "running"
+                return True
+
+            def running():
+                return [k for k, state in jobs.items() if state == "running"]
+
+            self.assertTrue(submit("A"))
+            self.assertEqual(running(), ["A"])
+            self.assertFalse(submit("B"))
+            jobs["A"] = "cancelled"
+            if release:
+                del jobs["A"]
+            self.assertNotIn("A", running())  # 两种实现都能隐藏已取消任务
+            return submit("B")
+
+        self.assertFalse(cancel_and_retry(release=False))
+        self.assertTrue(cancel_and_retry(release=True))
+
+    def test_returning_from_stop_does_not_prove_worker_exit(self):
+        async def observe(stop_worker):
+            started = asyncio.Event()
+            release = asyncio.Event()
+            writes = []
+
+            async def worker():
+                started.set()
+                await release.wait()
+                writes.append("saved")
+
+            task = asyncio.create_task(worker())
+            await started.wait()
+            if stop_worker:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+            self.assertEqual(writes, [])  # 尚未放行，继续运行的任务也能通过
+            release.set()
+            if not task.cancelled():
+                await task
+            return task.cancelled(), writes
+
+        self.assertEqual(asyncio.run(observe(False)), (False, ["saved"]))
+        self.assertEqual(asyncio.run(observe(True)), (True, []))

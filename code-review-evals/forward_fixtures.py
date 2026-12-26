@@ -8,7 +8,8 @@ from prepare import git
 from score import LEVELS, PENDING, fingerprint, load, nonempty, relative_file, require
 
 HERE = Path(__file__).resolve().parent / "forward"
-PROJECTS = {"click", "humanize", "pluggy"}
+PROJECTS = {"click", "humanize", "pluggy", "async-lru", "blinker", "databases", "pyee"}
+SUITES = {"main": "cases.json", "lifecycle": "lifecycle.json"}
 
 
 def validate(cases):
@@ -47,8 +48,11 @@ def validate(cases):
                     key + " 校准标注无效")
 
 
-def specification(calibrate):
-    cases = load(HERE / "cases.json")
+def specification(calibrate, *, suite="main"):
+    require(isinstance(suite, str) and suite in SUITES, "未知题库")
+    require(type(calibrate) is bool and (not calibrate or suite == "main"),
+            "分级校准仅适用于主评测")
+    cases = load(HERE / SUITES[suite])
     validate(cases)
     task = (HERE / "task.md").read_text("utf-8")
     if calibrate:
@@ -59,7 +63,11 @@ def specification(calibrate):
             task += "\n" + key + " " + variant["context"] + "\n"
             for bug in case["bugs"]:
                 bug["level"] = variant["levels"][bug["id"]]
-    return {"calibration": calibrate, "cases": cases, "task": task}
+    spec = {"calibration": calibrate, "cases": cases, "task": task}
+    # 旧清单没有 suite 字段，保持其指纹与已保存的裁决兼容。
+    if suite != "main":
+        spec["suite"] = suite
+    return spec
 
 
 def read_git(repo, *args, data=None):
@@ -105,8 +113,8 @@ def build(src, repo, case):
     return head
 
 
-def prepare(sources, out, calibrate=False):
-    spec = specification(calibrate)
+def prepare(sources, out, calibrate=False, *, suite="main"):
+    spec = specification(calibrate, suite=suite)
     if out.exists():
         raise FileExistsError(f"输出目录已存在 {out}")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -126,7 +134,7 @@ def prepare(sources, out, calibrate=False):
 
 def verify(out):
     manifest = load(out / "manifest.json")
-    spec = specification(manifest["calibration"])
+    spec = specification(manifest["calibration"], suite=manifest.get("suite", "main"))
     require(manifest["source"] == fingerprint(spec)
             and all(manifest[k] == value for k, value in spec.items()), "题库或任务与快照不符")
     inputs = out / "inputs"

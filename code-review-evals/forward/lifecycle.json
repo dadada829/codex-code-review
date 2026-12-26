@@ -1,0 +1,146 @@
+{
+  "R11": {
+    "project": "blinker",
+    "commit": "5101925f23836ab05c26412aeb887d0ac232e77d",
+    "parent": "64423dfadc9a35000b5399ca3d94a480ec7efe99",
+    "tree": "d55eff8c37942103e8c211985a984086c3ef9ca9",
+    "base_tree": "ed04f78c63cf9373acd11362f0f88a653a41da05",
+    "control": "显式公开默认命名空间后，同名信号仍是同一实例。通过一个引用订阅、另一个发送，解绑后不会再次收到。",
+    "bugs": []
+  },
+  "R12": {
+    "project": "async-lru",
+    "commit": "ced88ea6b2be176461cbbe441a6ec7e775780ae7",
+    "parent": "065412403cb1d5d4b8fcc45dc936b11e1846aace",
+    "tree": "29e0db7d3d61fe829fd77af3b6b70885659f618e",
+    "base_tree": "1322e14b1cc6d298ef411af0114fc02e3a107931",
+    "repair": "3543c3c3e355b41a9fb31ee45adb65722decc6cc",
+    "bugs": [
+      {
+        "id": "detached-close",
+        "level": "P2",
+        "file": "async_lru/__init__.py",
+        "lines": [
+          114,
+          118,
+          119,
+          146,
+          147
+        ],
+        "reason": "失效或淘汰会移除仍在执行的任务。关闭逻辑改为从现存条目枚举任务，未等待或取消已移出的工作，关闭返回后清理仍未结束。"
+      },
+      {
+        "id": "replacement",
+        "level": "P2",
+        "file": "async_lru/__init__.py",
+        "lines": [
+          181,
+          182,
+          202,
+          204,
+          205
+        ],
+        "reason": "旧条目失效后同键已成功重建。取消旧条目的最后一个等待者，旧清理按键删除新结果，下一次重复加载。基线已有失败回调按键删除的风险，必须说明本次新增的取消路径。"
+      }
+    ]
+  },
+  "R13": {
+    "project": "pyee",
+    "commit": "43b46b9606482e31d7d2ef33665abcf6db3e6d2f",
+    "parent": "349f91b011685eaf57b3c58a509995cc625ae5be",
+    "tree": "54cc6a8487bdf9d0e084e81431f05f8be317c0d6",
+    "base_tree": "bac47b2f3a7efc00183ad11df03a6056a21d2969",
+    "repair": "41f2cb8fcc346d924c113cfc7ae689ee0828186d",
+    "bugs": [
+      {
+        "id": "missing-listeners",
+        "level": "P2",
+        "file": "pyee/base.py",
+        "lines": [
+          44,
+          47,
+          212,
+          213,
+          232
+        ],
+        "reason": "事件表不再自动创建缺失条目，查询未注册或已移除最后一个监听器的事件时抛 KeyError，原来返回空列表。"
+      },
+      {
+        "id": "stale-name",
+        "level": "P2",
+        "file": "pyee/base.py",
+        "lines": [
+          125,
+          127,
+          226
+        ],
+        "reason": "按事件清空仍保留空表，新公开的事件名称集合包含已没有监听器的名称。发送时实际没有调用，影响依赖订阅状态的调用方。"
+      }
+    ]
+  },
+  "R14": {
+    "project": "databases",
+    "commit": "cc3246a7e18c838a880576a59e24e1e18bceb249",
+    "parent": "a45d42fb2469d3252c28c879d275f016e1f435bb",
+    "tree": "5b8391c98dd92a3720c0d9a04da5c936cbcb090d",
+    "base_tree": "abb53eb2ab3af07a7aaa2bbbb053b0c9e9dbe168",
+    "repair": "69cdccfe02f0019cbfcf8ba472663c899b298d9d",
+    "bugs": [
+      {
+        "id": "transaction-owner",
+        "level": "P1",
+        "file": "databases/core.py",
+        "lines": [
+          196,
+          197,
+          199,
+          200
+        ],
+        "reason": "当前上下文已有空闲连接时，根事务在复制的上下文取得新连接，块内普通查询仍走原连接。SQLite 正常连续操作中的强制回滚失效，写入已持久化。"
+      }
+    ]
+  },
+  "R15": {
+    "project": "async-lru",
+    "commit": "63760a481d44d5a2cc0d1325fc2ca233b664367a",
+    "parent": "e2ddf7af72e2eb7382182dbdde7578142f0124be",
+    "tree": "fdcd4d960f48bc4b725882e6591178ad335dc98c",
+    "base_tree": "23dfa1a5546f912bda513421f295cae36d1a0ed2",
+    "control": "检查已缓存键不会增加命中统计或改变淘汰顺序。绑定方法额外传入实例，和实际查找一致。",
+    "bugs": []
+  },
+  "R16": {
+    "project": "async-lru",
+    "commit": "a87804f15dc3287d18cf584dbfe3a699c1c51be0",
+    "parent": "396a4af50394a0d8aeaeaac87508edbfd28ef9d9",
+    "tree": "db998bb59532d60adfdcb3c956b7403d3d976304",
+    "base_tree": "f55eb709073cd8fd66c2ead17880d3f65eba2db2",
+    "repair": "639c403a266d99d223c649cb00fddaf40f371c85",
+    "bugs": [
+      {
+        "id": "weak-reference",
+        "level": "P2",
+        "file": "async_lru/__init__.py",
+        "lines": [
+          75,
+          89,
+          317,
+          318
+        ],
+        "reason": "两个包装器的槽都未保留弱引用能力。函数和绑定方法仍可调用，但依赖弱引用注册的接收者无法接入。"
+      },
+      {
+        "id": "coroutine-marker",
+        "level": "P2",
+        "file": "async_lru/__init__.py",
+        "lines": [
+          88,
+          317,
+          351,
+          422
+        ],
+        "reason": "在 Python 3.13 中协程标记存入槽，方法包装器只复制字典，inspect.iscoroutinefunction 无法再识别绑定方法。顶层函数仍被识别。"
+      }
+    ]
+  }
+}

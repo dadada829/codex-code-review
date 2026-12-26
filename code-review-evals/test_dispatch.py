@@ -5,6 +5,34 @@ import unittest
 
 
 class DispatchExamples(unittest.TestCase):
+    def test_equal_dispatch_counts_can_hide_a_missing_receiver(self):
+        # 批次完成后必须归档并更新统计，各一次。别名在登记时已转成正式名称。
+        def finish_batch(resolve_alias):
+            archive, stats = [], []
+            handlers = {"store": archive.append, "count": stats.append}
+            aliases = {"save": "store"}
+            for requested in ("save", "count"):
+                key = aliases.get(requested, requested) if resolve_alias else requested
+                handlers.get(key, handlers["count"])("batch-7")
+            return archive, stats
+
+        baseline = finish_batch(True)
+        changed = finish_batch(False)
+        self.assertEqual(sum(map(len, baseline)), sum(map(len, changed)))
+        self.assertEqual(baseline, (["batch-7"], ["batch-7"]))
+        self.assertEqual(changed, ([], ["batch-7", "batch-7"]))
+
+    def test_interchangeable_writers_preserve_the_same_delivery(self):
+        # 约定允许任一在线写入器交付一次。切换接收者不会改变交付内容。
+        def deliver(preferred_online):
+            primary, backup = [], []
+            write = primary.append if preferred_online else backup.append
+            write("batch-7")
+            return primary, backup
+
+        self.assertEqual(deliver(True), (["batch-7"], []))
+        self.assertEqual(deliver(False), ([], ["batch-7"]))
+
     def test_subscription_and_delivery_must_use_the_same_key(self):
         def import_batch(subscription, normalize):
             aliases = {"done": "batch.completed"}
