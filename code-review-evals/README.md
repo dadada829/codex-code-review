@@ -28,11 +28,26 @@ python compare.py prepare ../sources ../run
 
 ## 追踪隐式调用与对象生命周期
 
-在 `code-review-evals` 下运行 `python -B -m unittest -v test_dispatch`。[七组示例](test_dispatch.py)配合[跨文件调用链](../code-review/references/call-chain.md)和[正确性](../code-review/references/correctness.md)使用。
+在 `code-review-evals` 下运行 `python -B -m unittest -v test_dispatch`。[九组示例](test_dispatch.py)配合[跨文件调用链](../code-review/references/call-chain.md)和[正确性](../code-review/references/correctness.md)使用。
+
+对照公开用法时，三个入口都能按位置限制返回条数，但传入文档中的 `limit=2` 时，分别出现报错、返回全部和只返回两条。另一个示例中，两种结果都能直接等待，只有协程能传给 `asyncio.create_task`。如果文档只承诺可以等待，两者都符合约定。
 
 对于一次批次通知，分别按两种约定核对。要求归档和统计各一次时，用同一批次编号检查两个结果，调用总次数不变也可能错投。允许主备写入器互换时，检查切换后是否仍然完整交付一次。这里测试的是判断依据，审查者能否自主找出这些路径仍需独立评测。
 
 先判断哪条断言能直接观察到后果，再看相邻输入能否排除误报。例如，订阅表有一项不能证明收件人收到通知。普通实例和带槽的实例可以返回相同函数，静态查找结果却不同。扫描外层对象时没有触发取值，也要核实内层属性是否被访问。写入器替换后，固定快照和跟随新文件两种约定需要不同断言。首次注册失败后，再用同名对象重试才能看出残留记录的影响。
+
+## 核对异步任务结束时的状态
+
+在 `code-review-evals` 下运行 `python -B -m unittest -v test_async_state`。[六个离线示例](test_async_state.py)用于复核[状态一致性](../code-review/references/state-consistency.md)和[性能](../code-review/references/performance.md)中的判断依据。它们不改变历史题库的分母，也不衡量模型检出率。
+
+| 场景 | 观察结果 | 对照 |
+| --- | --- | --- |
+| 循环等待已就绪的对象 | 限制执行三轮，每轮都未移除成员，已排队的其他工作也没有执行 | 仍需等待或主动让出执行权时，清理回调和其他工作都能运行 |
+| 关闭等待被打断 | 正常完成和内部超时都拒绝新任务，外部取消却跳过等待后的关闭标记 | 在 `finally` 中设置标记，三个出口都拒绝新任务，外部取消仍传给调用方 |
+| 首次操作立即失败 | 回调尚未移除旧结果，立即重试仍失败，底层只执行一次 | 首次操作实际等待，回调先清理，重试成功且底层执行两次 |
+| 取消时清理失败 | 回调只读取错误，无人等待时监督者未收到通知 | 约定的接收者只收到一次清理失败，正常取消无告警 |
+| 异步清理遇到同名新任务 | 旧回调按键删除后，再次请求触发第三次工作 | 核对对象身份后能复用尚未结束的第二次工作 |
+| 保留请求上下文 | 三个缓存条目可保留三个独立对象，也可只保留一个共享对象 | 只存结果时不保留请求对象，清空缓存后均释放 |
 
 ## 复核相邻级别的判断依据
 
@@ -42,10 +57,11 @@ python compare.py prepare ../sources ../run
 python -B -m unittest -v test_severity test_eval.Scoring.test_severity_disagreement_does_not_change_detection
 ```
 
-[六组对照](test_severity.py)只验证可观察的行为。复核时，按[分级规范](../code-review/references/severity.md)结合下表给出的业务前提判断，检查改变一个条件后结论是否仍然成立。
+[七组对照](test_severity.py)只验证可观察的行为。复核时，按[分级规范](../code-review/references/severity.md)结合下表给出的业务前提判断，检查改变一个条件后结论是否仍然成立。
 
 | 场景 | 初始条件与预期 | 改变条件后的预期 |
 | --- | --- | --- |
+| 批量导出验收 | 用例逐条导出，漏行实现也能通过。独立整批检查仍拒绝放行，局部用例缺陷为 P3 | 只有这项错误检查决定是否交付，漏行文件确实获准交付，P2 |
 | 核心结算服务 | 默认入口全面失败，用户仍可切换到独立通道完成付款，P1 | 备用入口也依赖故障通道，全部用户无法付款，需要立即恢复，P0 |
 | 压缩导出 | 仅主动选择压缩的非空批次丢失末行，常规导出正常，P2 | 常规任务固定开启压缩，所有非空批次均受损，P1 |
 | 旧格式导入 | 少见的手动导入发生错位，未发布时可从原件重新导入，P2 | 重新导入后下游明细仍有错。若另有流程证明必须跨系统逐笔冲正，P1 |
@@ -71,7 +87,7 @@ python -B -m unittest -v test_severity test_eval.Scoring.test_severity_disagreem
 
 ## 单独验证测试审查示例
 
-在 `code-review-evals` 下运行 `python -B -m unittest -v test_testing`。[八项测试](test_testing.py)演示[测试规范](../code-review/references/testing.md)中的常见误判。示例在内存里运行，外层测试会核对哪些示范断言应当失败。预期中的断言失败由示例捕获。
+在 `code-review-evals` 下运行 `python -B -m unittest -v test_testing`。[九项测试](test_testing.py)演示[测试规范](../code-review/references/testing.md)中的常见误判。示例在内存里运行，外层测试会核对哪些示范断言应当失败。预期中的断言失败由示例捕获。
 
 | 检查点 | 容易误读的结果 | 用什么证据复核 |
 | --- | --- | --- |
@@ -82,6 +98,7 @@ python -B -m unittest -v test_severity test_eval.Scoring.test_severity_disagreem
 | 重复与顺序 | 集合比较忽略重复项，列表比较又要求顺序相同 | 在允许乱序的约定下核对每个值出现的次数 |
 | 重试去重 | 只检查重复请求留下单条记录，按内容去重也能通过 | 追加内容相同、编号不同的请求，保留两个独立编号 |
 | 资源释放 | 已取消任务从运行列表消失，仍可能占用唯一名额 | 先确认队列已满，取消后再次提交并检查结果 |
+| 同轮恢复 | 两个操作均已就绪，检查却先于清理回调执行 | 对照同步清理和排队清理，分别记录断言时与清理信号发出后的状态 |
 | 异步停止 | 检查时没有写入，可能只是后台任务仍在等待 | 确认任务已启动，放行后核对任务终态和最终写入 |
 
 这些测试验证示例的行为，不衡量模型的审查能力，不参与历史评分。

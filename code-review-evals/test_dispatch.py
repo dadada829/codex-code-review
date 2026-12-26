@@ -1,10 +1,47 @@
 """用独立的小例子核对隐式调用和对象生命周期。只验证路径上可观察的事实。"""
+import asyncio
 import inspect
 import io
 import unittest
 
 
 class DispatchExamples(unittest.TestCase):
+    def test_documented_keyword_must_reach_the_implementation(self):
+        # 公开示例 export(limit=2) 应返回前两条，省略时返回全部。
+        def read(count=None):
+            return ["a", "b", "c"][:count]
+
+        def dropped(count=None, **options):
+            return read(count)
+
+        def export(limit=None):
+            return read(count=limit)
+
+        for entry in (read, dropped, export):
+            self.assertEqual(entry(), ["a", "b", "c"])
+            self.assertEqual(entry(2), ["a", "b"])
+        with self.assertRaises(TypeError):
+            read(limit=2)
+        self.assertEqual(dropped(limit=2), ["a", "b", "c"])
+        self.assertEqual(export(limit=2), ["a", "b"])
+
+    def test_awaitable_result_may_not_support_direct_scheduling(self):
+        async def fetch():
+            return "ready"
+
+        def cached():
+            result = asyncio.get_running_loop().create_future()
+            result.set_result("ready")
+            return result
+
+        async def check():
+            self.assertEqual(await fetch(), await cached())
+            self.assertEqual(await asyncio.create_task(fetch()), "ready")
+            with self.assertRaises(TypeError):
+                asyncio.create_task(cached())
+
+        asyncio.run(check())
+
     def test_equal_dispatch_counts_can_hide_a_missing_receiver(self):
         # 批次完成后必须归档并更新统计，各一次。别名在登记时已转成正式名称。
         def finish_batch(resolve_alias):

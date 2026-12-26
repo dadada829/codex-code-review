@@ -3,6 +3,28 @@ import unittest
 
 
 class SeverityExamples(unittest.TestCase):
+    def test_wrong_entry_point_and_release_decision(self):
+        rows = ["A", "B"]
+
+        def verify_batch(export):
+            return export(rows) == rows
+
+        def wrong_check(export):
+            # 名义上验证整批，实际上每次只导出一行。
+            return all(export([row]) == [row] for row in rows)
+
+        def release(export, checks):
+            return all(check(export) for check in checks)
+
+        def first_only(batch):
+            return batch[:1]
+
+        self.assertTrue(wrong_check(first_only))
+        self.assertFalse(verify_batch(first_only))
+        self.assertFalse(release(first_only, [wrong_check, verify_batch]))
+        self.assertTrue(release(first_only, [wrong_check]))
+        self.assertTrue(release(list, [wrong_check, verify_batch]))
+
     def test_decimal_text_for_display_and_fixed_width_import(self):
         # 显示标签承诺两位小数。导入器还要求金额恰好五个字符。
         amount = 12.5

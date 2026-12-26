@@ -27,6 +27,22 @@ class SkillStructureTests(unittest.TestCase):
         self.assertRegex(clues, "注册|分发|发现|回调")
         self.assertRegex(clues, "绑定|成员|属性|取值")
 
+    def test_public_examples_and_interrupted_shutdown_route_to_guides(self):
+        rows = (SKILL / "SKILL.md").read_text("utf-8").splitlines()
+        for guide, trigger in (("correctness", "文档|示例"),
+                               ("state-consistency", "超时"), ("state-consistency", "外部取消")):
+            with self.subTest(guide=guide, trigger=trigger):
+                clues = [row.split("|")[1] for row in rows if row.startswith("|")
+                         and f"](references/{guide}.md)" in row]
+                self.assertRegex(" ".join(clues), trigger)
+
+    def test_retained_work_routes_to_state_and_performance(self):
+        text = (SKILL / "SKILL.md").read_text("utf-8")
+        guides = {"references/state-consistency.md", "references/performance.md"}
+        clues = [row.split("|")[1] for row in text.splitlines() if row.startswith("|")
+                 and guides <= set(re.findall(r"\]\(([^)]+)\)", row))]
+        self.assertRegex(" ".join(clues), "任务|回调|上下文", "缺少异步对象存活时间的联合检查入口")
+
     def test_review_and_standalone_prompt_share_severity_rules(self):
         # 评测任务会复制到独立仓库，审查者可能没有加载 Skill。
         def rules(path):

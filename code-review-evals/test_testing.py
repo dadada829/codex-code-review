@@ -4,6 +4,32 @@ import unittest
 
 
 class TestReviewExamples(unittest.TestCase):
+    def test_same_turn_observer_can_run_before_cleanup(self):
+        async def observe(inline):
+            loop = asyncio.get_running_loop()
+            active = {"export"}
+            cleaned = asyncio.Event()
+            snapshots = []
+
+            def cleanup():
+                active.remove("export")
+                cleaned.set()
+
+            def finish():
+                if inline:
+                    cleanup()
+                else:
+                    loop.call_soon(cleanup)
+
+            # 模拟两个计时器均已到期，先恢复工作，再恢复检查者。
+            loop.call_soon(finish)
+            loop.call_soon(lambda: snapshots.append(bool(active)))
+            await asyncio.wait_for(cleaned.wait(), timeout=2)
+            return snapshots, bool(active)
+
+        self.assertEqual(asyncio.run(observe(False)), ([True], False))
+        self.assertEqual(asyncio.run(observe(True)), ([False], False))
+
     def test_success_without_running_target(self):
         reached = []
 
